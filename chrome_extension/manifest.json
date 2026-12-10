@@ -1,0 +1,40 @@
+{
+  "manifest_version": 3,
+  "name": "Borsa Claude v3 Veri Aktarıcı",
+  "version": "1.1",
+  "description": "Midas ve finans sitelerindeki anlık fiyat ve portföy verilerini lokal borsa uygulamasına aktarır.",
+  "permissions": [
+    "activeTab",
+    "storage"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1:5000/*",
+    "http://localhost:5000/*",
+    "https://*.getmidas.com/*",
+    "https://app.getmidas.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "*://*.getmidas.com/*",
+        "*://app.getmidas.com/*",
+        "*://*.google.com/finance/*",
+        "*://finance.yahoo.com/*",
+        "*://*.tradingview.com/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icon.png",
+      "48": "icon.png",
+      "128": "icon.png"
+    }
+  }
+}
