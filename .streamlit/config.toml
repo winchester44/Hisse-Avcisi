@@ -1,8 +1,28 @@
 [server]
 port = 8501
 address = "127.0.0.1"
-enableCORS = false
+enableCORS = true
 enableXsrfProtection = true
 
 [browser]
 gatherUsageStats = false
+
+[client]
+toolbarMode = "minimal"
+
+# Görsel tema (2026-12-08). Arka plan, TradingView grafiğinin sabit arka planıyla
+# (#0E1117) aynı tutuldu ki grafik sayfaya gömülü görünsün.
+[theme]
+base = "dark"
+primaryColor = "#D9A441"
+backgroundColor = "#0E1117"
+secondaryBackgroundColor = "#161A22"
+textColor = "#D1D4DC"
+borderColor = "#262B36"
+showWidgetBorder = true
+baseRadius = "small"
+font = "sans-serif"
+
+[theme.sidebar]
+backgroundColor = "#0B0E13"
+secondaryBackgroundColor = "#161A22"

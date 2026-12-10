@@ -15,9 +15,21 @@ class IntradayMomentumEngine:
         self.max_leverage = max_leverage
 
     def fetch_intraday_data(self, ticker, period="1mo", interval="1m"):
-        """yFinance üzerinden intraday (1dk/5dk) veri çeker."""
+        """yFinance üzerinden intraday (1dk/5dk) veri çeker.
+
+        Not: Yahoo 1 dk veriyi en fazla 8 gün, 5 dk veriyi 60 gün verir.
+        """
         df = yf.download(ticker, period=period, interval=interval, progress=False)
-        return df
+        if df is None or df.empty:
+            return pd.DataFrame()
+        # yfinance 1.x tek sembolde de MultiIndex sütun döndürür → düzleştir
+        if isinstance(df.columns, pd.MultiIndex):
+            if 'Ticker' in df.columns.names:
+                df.columns = df.columns.droplevel('Ticker')
+            else:
+                df.columns = df.columns.droplevel(1)
+        df.index.name = 'Datetime'
+        return df.dropna(subset=['Close'])
 
     def calculate_indicators(self, df):
         """Strateji için gerekli Noise Area ve VWAP hesaplamalarını yapar."""
@@ -88,9 +100,10 @@ class IntradayMomentumEngine:
 
         # Vektörel sinyal maskeleri (boolean)
         is_trade_window = np.isin(df.index.minute, [0, 30])
-        hours = np.array([t.hour for t in times])
-        minutes = np.array([t.minute for t in times])
-        is_close = (hours == 16) & (minutes == 0)
+        # Gün sonu = her işlem gününün SON barı. (Eski kod 16:00 barını arıyordu;
+        # Yahoo intraday verisinde son bar 15:55/15:59 olduğundan pozisyonlar hiç kapanmıyordu.)
+        day_arr = np.array(df.index.date)
+        is_close = np.append(day_arr[1:] != day_arr[:-1], True)
 
         # Vektörel giriş sinyalleri
         long_entry_signal  = (closes > uppers) & is_trade_window & ~is_close
@@ -113,7 +126,7 @@ class IntradayMomentumEngine:
             # --- POZİSYON ÇIKIŞ ---
             if position > 0:  # Long'dayız
                 if cp < long_stops[i] or is_close[i]:
-                    reason = "🔴 STOP (Trailing)" if not is_close[i] else "🏁 GÜN SONU"
+                    reason = "STOP (Trailing)" if not is_close[i] else "GÜN SONU"
                     balance = position * cp * (1 - commission)
                     trade_log.append({
                         "Tarih": times[i].strftime("%H:%M %d.%m"),
@@ -125,7 +138,7 @@ class IntradayMomentumEngine:
 
             elif position < 0:  # Short'tayız
                 if cp > short_stops[i] or is_close[i]:
-                    reason = "🟢 STOP (Trailing)" if not is_close[i] else "🏁 GÜN SONU"
+                    reason = "STOP (Trailing)" if not is_close[i] else "GÜN SONU"
                     p_val = abs(position) * (entry_price + (entry_price - cp)) * (1 - commission)
                     balance = p_val
                     trade_log.append({
@@ -145,7 +158,7 @@ class IntradayMomentumEngine:
                     entry_price = cp
                     trade_log.append({
                         "Tarih": times[i].strftime("%H:%M %d.%m"),
-                        "İşlem": "🔵 LONG GİRİŞ",
+                        "İşlem": "LONG GİRİŞ",
                         "Fiyat": f"{cp:.2f}",
                         "Bakiye": "Pozisyonda"
                     })
@@ -158,7 +171,7 @@ class IntradayMomentumEngine:
                     entry_price = cp
                     trade_log.append({
                         "Tarih": times[i].strftime("%H:%M %d.%m"),
-                        "İşlem": "🟠 SHORT GİRİŞ",
+                        "İşlem": "SHORT GİRİŞ",
                         "Fiyat": f"{cp:.2f}",
                         "Bakiye": "Pozisyonda"
                     })

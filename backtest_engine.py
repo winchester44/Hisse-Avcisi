@@ -17,8 +17,31 @@ Gerçekçilik önlemleri:
   - Günlük sermaye eğrisi (equity curve) tutulur.
 """
 
+import math
+
 import numpy as np
 import pandas as pd
+
+
+def probabilistic_sharpe(returns) -> float:
+    """Gerçek Sharpe oranının 0'dan büyük olma olasılığı (%), Bailey & López de Prado (2012).
+
+    Günlük getirilerin sayısını, çarpıklığını ve basıklığını hesaba katar: kısa ya da
+    kalın kuyruklu bir seride yüksek görünen Sharpe düşük olasılık verir. Tek bir
+    strateji için geçerlidir; birçok strateji deneyip en iyisini seçmenin şansını düzeltmez.
+    """
+    r = pd.Series(returns, dtype=float).dropna()
+    n = len(r)
+    if n < 30 or r.std() <= 1e-12:
+        return float('nan')
+    sr = r.mean() / r.std()
+    skew = float(r.skew())
+    kurt = float(r.kurt()) + 3.0  # pandas fazlalık basıklık döndürür
+    denom = 1.0 - skew * sr + (kurt - 1.0) / 4.0 * sr ** 2
+    if denom <= 0:
+        return float('nan')
+    z = sr * math.sqrt(n - 1) / math.sqrt(denom)
+    return 50.0 * (1.0 + math.erf(z / math.sqrt(2.0)))
 
 
 class BacktestEngine:
@@ -202,8 +225,8 @@ class BacktestEngine:
             _intra_bears = (((high - close) + (df['Open'] - low)) / 2 * 100) / _K1
             _group_bears = (((_grouphigh - close) + (_groupopen - _grouplow)) / 2 * 100) / _K2
 
-            _aso_bulls = ((_intra_bulls + _group_bulls) / 2).rolling(aso_len).mean()
-            _aso_bears = ((_intra_bears + _group_bears) / 2).rolling(aso_len).mean()
+            _aso_bulls = ((_intra_bulls + _group_bulls) / 2).rolling(aso_len, min_periods=1).mean()
+            _aso_bears = ((_intra_bears + _group_bears) / 2).rolling(aso_len, min_periods=1).mean()
 
             _aso_diff      = _aso_bulls - _aso_bears
             _aso_prev_diff = _aso_diff.shift(1)
@@ -226,6 +249,7 @@ class BacktestEngine:
             _ema_up  = _up.ewm(alpha=1/14, adjust=False).mean()
             _ema_dn  = _down.ewm(alpha=1/14, adjust=False).mean()
             df['RSI'] = 100 - (100 / (1 + _ema_up / _ema_dn.replace(0, np.nan)))
+            df['RSI'] = df['RSI'].fillna(100)
 
         # Freqtrade-like improvement: Volume confirmation
         vol_avg = df['Volume'].rolling(20).mean()
@@ -267,6 +291,7 @@ class BacktestEngine:
 
         # Güven skoru (artık 6 strateji üzerinden)
         atr     = df['ATR'] if 'ATR' in df.columns else (high - low).rolling(14).mean()
+        df['ATR'] = atr
         atr_pct = (atr / close * 100).fillna(0)
         # ATR_Pct'yi sakla (slippage modeli ve güven hesabı için)
         df['atr_pct'] = (atr / close).fillna(0)  # 0-1 arası oran (slippage fonksiyonu için)
@@ -361,20 +386,25 @@ class BacktestEngine:
         total_slippage_cost = 0.0  # Toplam kayma maliyeti takibi
 
         for i in range(len(df) - 1):
+            current_equity = capital + position * closes[i]
+            equity_list.append(current_equity)
+
             sig       = signals[i]
             next_open = opens[i + 1]
             curr_sl   = sl_vals[i]
             curr_tp   = tp_vals[i]
             next_high = highs[i + 1]
             next_low  = lows[i + 1]
-            next_atr  = atr_vals[i + 1] if i + 1 < len(atr_vals) else 0.0
+            # Look-ahead yok: iz süren stop t gününün (bilinen) ATR'si ile hesaplanır.
+            # (Önceden t+1 ATR'si kullanılıyordu; o değer t+1'in yüksek/düşüğünü içerir.)
+            curr_atr  = atr_vals[i]
             curr_atr_pct = atr_pct_vals[i]  # t günü ATR_Pct (look-ahead yok)
 
             if in_position:
                 bars_held += 1
 
-                if np.isfinite(next_atr) and next_atr > 0:
-                    trailing_sl = closes[i] - (next_atr * self.trailing_atr_mult)
+                if np.isfinite(curr_atr) and curr_atr > 0:
+                    trailing_sl = closes[i] - (curr_atr * self.trailing_atr_mult)
                     active_sl = trailing_sl if not np.isfinite(active_sl) else max(active_sl, trailing_sl)
 
                 exit_reason = None
@@ -382,10 +412,14 @@ class BacktestEngine:
 
                 if np.isfinite(active_sl) and next_low <= active_sl:
                     exit_reason = 'STOP-LOSS'
-                    exit_price = self._apply_slippage(active_sl, curr_atr_pct, 'SELL')
+                    # Boşluklu (gap) açılışta stop seviyesinden değil açılıştan dolunur
+                    stop_fill = min(next_open, active_sl)
+                    exit_price = self._apply_slippage(stop_fill, curr_atr_pct, 'SELL')
                 elif np.isfinite(active_tp) and next_high >= active_tp:
                     exit_reason = 'TAKE-PROFIT'
-                    exit_price = self._apply_slippage(active_tp, curr_atr_pct, 'SELL')
+                    # Yukarı boşlukta emir açılış fiyatından dolar
+                    tp_fill = max(next_open, active_tp)
+                    exit_price = self._apply_slippage(tp_fill, curr_atr_pct, 'SELL')
                 elif sig == 'SELL':
                     exit_reason = 'SATIŞ'
                     exit_price = self._apply_slippage(next_open, curr_atr_pct, 'SELL')
@@ -402,7 +436,8 @@ class BacktestEngine:
                     exit_net_recv  = exit_price  * (1.0 - self.commission)
                     trade_ret  = (exit_net_recv - entry_net_cost) / entry_net_cost * 100
                     # Slippage maliyet takibi
-                    raw_exit = active_sl if exit_reason == 'STOP-LOSS' else (active_tp if exit_reason == 'TAKE-PROFIT' else next_open)
+                    raw_exit = (stop_fill if exit_reason == 'STOP-LOSS'
+                                else tp_fill if exit_reason == 'TAKE-PROFIT' else next_open)
                     slip_amt = abs(exit_price - raw_exit) if np.isfinite(raw_exit) else 0.0
                     total_slippage_cost += slip_amt * position
                     position = 0.0
@@ -449,9 +484,6 @@ class BacktestEngine:
                     'sl': round(float(curr_sl), 4) if np.isfinite(curr_sl) else None,
                     'tp': round(float(curr_tp), 4) if np.isfinite(curr_tp) else None,
                 })
-
-            current_equity = capital + position * closes[i]
-            equity_list.append(current_equity)
 
         # ── Dönem sonu: açık pozisyon varsa piyasa fiyatından kapat ──────────
         if in_position:
@@ -520,6 +552,12 @@ class BacktestEngine:
         # 6. Al-Tut (Buy & Hold) karşılaştırması
         bnh_return_pct = (closes[-1] - closes[0]) / closes[0] * 100
 
+        # 6b. Şans testi: Sharpe > 0 ve stratejinin al-tutu günlük bazda geçme olasılığı
+        psr_pct = probabilistic_sharpe(daily_returns)
+        bnh_daily = pd.Series(closes, index=dates).pct_change()
+        excess = (daily_returns - bnh_daily.reindex(daily_returns.index)).dropna()
+        psr_vs_bnh_pct = probabilistic_sharpe(excess)
+
         # 7. İşlem sayıları
         n_buys  = len([t for t in trade_log if str(t['tip']).startswith('ALIŞ')])
         n_sells = len([t for t in trade_log if str(t['tip']) in ('SATIŞ', 'STOP-LOSS', 'TAKE-PROFIT', 'TIME-EXIT', 'OTOMATİK KAPANIŞ')])
@@ -550,6 +588,8 @@ class BacktestEngine:
             'total_sells'      : n_sells,
             'final_capital'    : round(final_equity, 2),
             'buy_and_hold_pct' : round(bnh_return_pct, 2),
+            'psr_pct'          : round(psr_pct, 1),
+            'psr_vs_bnh_pct'   : round(psr_vs_bnh_pct, 1),
             # ── Detay ─────────────────────────────────────────────────────────
             'trade_log'        : trade_log,
             'signals_df'       : signals_df,

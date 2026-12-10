@@ -12,6 +12,7 @@ import yfinance as yf
 from bs4 import BeautifulSoup
 from deep_translator import GoogleTranslator
 from sklearn.ensemble import ExtraTreesClassifier, RandomForestClassifier
+from sklearn.isotonic import IsotonicRegression
 from sklearn.metrics import accuracy_score
 from sklearn.model_selection import TimeSeriesSplit
 try:
@@ -44,16 +45,78 @@ def _build_user_error(message, source="System"):
     }
 
 
+_CRYPTO_SUFFIXES = ('-USD', '-USDT', '-USDC', '-EUR', '-TRY', '-BTC', '-ETH')
+_CRYPTO_BARE = {'BTC', 'ETH', 'BNB', 'SOL', 'XRP', 'ADA', 'DOGE', 'AVAX', 'MATIC',
+                'DOT', 'LTC', 'TRX', 'LINK', 'SHIB'}
+
+
 def detect_market_type(ticker_symbol: str) -> str:
-    """Ticker sembolünden piyasa tipini otomatik algılar: 'us' | 'bist' | 'crypto'"""
-    t = ticker_symbol.upper()
-    if '.IS' in t:
+    """Ticker sembolünden piyasa tipini otomatik algılar: 'us' | 'bist' | 'crypto'
+
+    Alt-dize yerine sonek/tam eşleşme kullanılır; böylece SOLV, ADAP, ETHE gibi
+    ABD hisseleri yanlışlıkla kripto sayılmaz.
+    """
+    t = (ticker_symbol or '').upper().strip()
+    if t.endswith('.IS'):
         return 'bist'
-    crypto_keywords = ['-USD', '-USDT', '-EUR', '-BTC', 'BTC', 'ETH', 'BNB',
-                       'SOL', 'XRP', 'ADA', 'DOGE', 'AVAX', 'MATIC']
-    if any(k in t for k in crypto_keywords):
+    if t.endswith(_CRYPTO_SUFFIXES) or t in _CRYPTO_BARE or '/' in t:
         return 'crypto'
     return 'us'
+
+
+def currency_label(ticker_symbol: str) -> str:
+    """Arayüzde gösterilecek para birimi: BIST için 'TL', diğerleri için '$'."""
+    return 'TL' if detect_market_type(ticker_symbol) == 'bist' else '$'
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def usdtry_change(start, end) -> float:
+    """İki tarih arasında USD/TRY kurunun oransal değişimi (0.40 = %40). Veri yoksa NaN.
+
+    TL getirileri yüksek enflasyonda yanıltıcıdır; USD bazında getiri = (1 + r_TL) / (1 + bu) - 1.
+    """
+    start, end = pd.Timestamp(start).tz_localize(None), pd.Timestamp(end).tz_localize(None)
+    try:
+        fx = yf.download("USDTRY=X", start=start - pd.Timedelta(days=10), end=end + pd.Timedelta(days=2),
+                         interval="1d", progress=False, auto_adjust=False)
+        if isinstance(fx.columns, pd.MultiIndex):
+            fx.columns = fx.columns.droplevel(-1)
+        close = fx['Close'].dropna()
+        close.index = close.index.tz_localize(None)
+        a, b = close[:start], close[:end]
+        if a.empty or b.empty:
+            return float('nan')
+        return float(b.iloc[-1] / a.iloc[-1] - 1)
+    except Exception:
+        return float('nan')
+
+
+def yahoo_news_items(ticker_symbol: str, limit: int = 10) -> list:
+    """yfinance haberlerini eski ve yeni (content=...) formatlarından normalize eder.
+
+    Dönüş: [{'title', 'link', 'publisher', 'published_ts'}]  (hata olursa boş liste)
+    """
+    try:
+        raw = yf.Ticker(ticker_symbol).news or []
+    except Exception:
+        return []
+    items = []
+    for n in raw[:limit]:
+        c = n.get('content') if isinstance(n.get('content'), dict) else n
+        title = c.get('title') or n.get('title') or ''
+        link = (n.get('link')
+                or ((c.get('canonicalUrl') or {}).get('url'))
+                or ((c.get('clickThroughUrl') or {}).get('url')) or '')
+        publisher = n.get('publisher') or ((c.get('provider') or {}).get('displayName')) or ''
+        ts = n.get('providerPublishTime') or 0
+        if not ts and c.get('pubDate'):
+            try:
+                ts = int(pd.Timestamp(c['pubDate']).timestamp())
+            except Exception:
+                ts = 0
+        if title:
+            items.append({'title': title, 'link': link, 'publisher': publisher, 'published_ts': ts})
+    return items
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -117,6 +180,17 @@ def fetch_data(ticker_symbol, period="2y"):
         df.dropna(subset=['Close'], inplace=True)
 
     return df, ticker_symbol
+
+
+@st.cache_data(ttl=1800)
+def get_stock_info(ticker_symbol: str) -> dict:
+    """Hissenin temel finansal rasyolarını (F/K, PD/DD, ROE, Borç vb.) çeker ve önbelleğe alır."""
+    try:
+        t = yf.Ticker(ticker_symbol)
+        info = t.info or {}
+        return info
+    except Exception:
+        return {}
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -200,11 +274,11 @@ def calculate_technical_indicators(df):
         first_valid = pd.Series(vals).first_valid_index()
         if first_valid is None:
             return pd.Series(result, index=series.index)
-        start = first_valid + period
-        if start > len(vals):
+        start = first_valid + period - 1
+        if start >= len(vals):
             return pd.Series(result, index=series.index)
         # Fix: İlk değer ORTALAMA olmalı (sum değil) — Wilder'ın orijinal tanımı
-        result[start] = np.nanmean(vals[first_valid:start])
+        result[start] = np.nanmean(vals[first_valid:start+1])
         alpha = 1.0 / period
         for i in range(start + 1, len(vals)):
             if np.isnan(vals[i]):
@@ -329,13 +403,8 @@ def add_relative_strength(df: pd.DataFrame, ticker_symbol: str) -> pd.DataFrame:
     Hissenin benchmark (SPY / XU100.IS / BTC-USD) karşısındaki göreli gücünü hesaplar.
     Başarısız olursa RS sütunlarını 0 ile doldurur (sessizce).
     """
-    t = ticker_symbol.upper()
-    if '.IS' in t:
-        bench_ticker = 'XU100.IS'
-    elif any(k in t for k in ['-USD', '-USDT', 'BTC', 'ETH', 'SOL', 'XRP', 'BNB', 'ADA']):
-        bench_ticker = 'BTC-USD'
-    else:
-        bench_ticker = 'SPY'
+    bench_ticker = {'bist': 'XU100.IS', 'crypto': 'BTC-USD'}.get(
+        detect_market_type(ticker_symbol), 'SPY')
 
     try:
         raw = None
@@ -396,10 +465,25 @@ _FEATURE_SETS = {
 }
 
 
+# Arayüz donmasın diye bir çekirdek boşta bırakılır
+_N_JOBS = max(1, (os.cpu_count() or 2) - 1)
+
+
 @st.cache_data(ttl=900)
-def train_ml_model(df, horizon: int = 5, threshold: float = 0.02, market_type: str = 'us'):
+def train_ml_model(df, horizon: int = 5, threshold: float = 0.02, market_type: str = 'us',
+                   validate: bool = True, return_details: bool = False):
     """
-    RF + ExtraTrees walk-forward ensemble tahmini.
+    RF + ExtraTrees (+LightGBM) walk-forward ensemble tahmini.
+
+    Dönüş: (yükseliş olasılığı %, OOS doğruluk %). return_details=True ise sözlük döner:
+    naif taban doğruluğu, pozitif oranı, "yükselir" denen OOS günlerdeki isabet.
+
+    Olasılık, walk-forward katlarının OOS tahminleriyle isotonic regresyon ile kalibre
+    edilir; yeterli OOS örneği yoksa ham ensemble skoru döner (calibrated=False).
+    Ham skor sınıf ağırlıklandırması yüzünden %50'ye doğru şişiktir, olasılık gibi okunmamalı.
+
+    validate=False: walk-forward doğrulama atlanır, yalnızca son model eğitilip
+    ham skor döner (doğruluk = NaN). Taramalarda ~10 kat daha hızlıdır.
     """
     ml_df = df.copy()
 
@@ -424,16 +508,22 @@ def train_ml_model(df, horizon: int = 5, threshold: float = 0.02, market_type: s
     # Yalnızca df'te var olan feature'ları kullan ve çok fazla NaN barındıranları ele (kısa seriler için, örn. Dist_52W_High)
     features = [f for f in features if f in ml_df.columns and ml_df[f].isna().sum() < 0.5 * len(ml_df)]
 
+    # ── Hedef Değişken: horizon gün içinde threshold üstü getiri ─────────────
+    # "Yarın artar mı?" → "N gün içinde %X+ hareket eder mi?"
+    future_return = ml_df['Close'].shift(-horizon) / ml_df['Close'] - 1
+    ml_df['Target'] = np.where(future_return > threshold, 1, 0)
+    ml_df.loc[future_return.isna(), 'Target'] = np.nan
+
     ml_df = ml_df.dropna(subset=features).copy()
 
     if len(ml_df) < 60:
         raise ValueError("ML modeli için yeterli temiz veri yok. En az 60 satır gerekli.")
 
-    # ── Hedef Değişken: horizon gün içinde threshold üstü getiri ─────────────
-    # "Yarın artar mı?" → "N gün içinde %X+ hareket eder mi?"
-    future_return = ml_df['Close'].shift(-horizon) / ml_df['Close'] - 1
-    ml_df['Target'] = np.where(future_return > threshold, 1, 0)
+    # Son gün için tahmin verisi
+    prediction_data = ml_df[features].iloc[-1].values.reshape(1, -1)
+
     ml_df = ml_df.iloc[:-horizon]          # son horizon satır hedef bilinemiyor
+    ml_df = ml_df.dropna(subset=['Target'])
 
     if len(ml_df) < 50:
         raise ValueError("ML eğitimi için yeterli geçmiş veri yok.")
@@ -444,30 +534,31 @@ def train_ml_model(df, horizon: int = 5, threshold: float = 0.02, market_type: s
     if y.nunique() < 2:
         raise ValueError("ML modeli eğitilemiyor; tüm eğitim verisi tek yönlü.")
 
-    # Son gün için tahmin verisi
-    prediction_data = ml_df[features].dropna().iloc[-1].values.reshape(1, -1)
-
     # ── Model parametreleri (piyasaya göre) ──────────────────────────────────
     cfg = _MARKET_DEFAULTS.get(market_type, _MARKET_DEFAULTS['us'])
     n_est = cfg['n_est']
     depth = cfg['depth']
 
-    def _make_rf():
+    # Doğrulama katlarında yarı sayıda ağaç: doğruluk tahmini için yeterli, ~2x hızlı.
+    # Son (tahmin) modeli tam ağaç sayısıyla eğitilir.
+    fold_n_est = max(60, n_est // 2)
+
+    def _make_rf(n=n_est):
         return RandomForestClassifier(
-            n_estimators=n_est, max_depth=depth, min_samples_leaf=4,
-            class_weight='balanced_subsample', random_state=42, n_jobs=-1)
+            n_estimators=n, max_depth=depth, min_samples_leaf=4,
+            class_weight='balanced_subsample', random_state=42, n_jobs=_N_JOBS)
 
-    def _make_et():
+    def _make_et(n=n_est):
         return ExtraTreesClassifier(
-            n_estimators=n_est, max_depth=depth, min_samples_leaf=4,
-            class_weight='balanced', random_state=42, n_jobs=-1)
+            n_estimators=n, max_depth=depth, min_samples_leaf=4,
+            class_weight='balanced', random_state=42, n_jobs=_N_JOBS)
 
-    def _make_lgbm():
+    def _make_lgbm(n=n_est):
         if not _LGBM_AVAILABLE:
             return None
         return lgb.LGBMClassifier(
-            n_estimators=n_est, max_depth=depth, min_child_samples=4,
-            class_weight='balanced', random_state=42, n_jobs=-1,
+            n_estimators=n, max_depth=depth, min_child_samples=4,
+            class_weight='balanced', random_state=42, n_jobs=_N_JOBS,
             verbosity=-1, learning_rate=0.05, subsample=0.8, colsample_bytree=0.8)
 
     # ── Walk-Forward Validation (rolling window) ──────────────────────────────
@@ -478,6 +569,15 @@ def train_ml_model(df, horizon: int = 5, threshold: float = 0.02, market_type: s
     TEST_WINDOW  = max(10, min(21, int(len(X) * 0.1)))
 
     fold_scores = []
+    # OOS kayıtları: kalibrasyon ve naif taban karşılaştırması için
+    oos_probs, oos_true, oos_naive = [], [], []
+
+    def _record_oos(avg_prob, y_tr, y_te):
+        # Naif tahmin: eğitim penceresindeki çoğunluk sınıfını her gün söylemek
+        oos_probs.extend(np.asarray(avg_prob, dtype=float))
+        oos_true.extend(y_te.astype(int).values)
+        oos_naive.extend([int(y_tr.mean() >= 0.5)] * len(y_te))
+
     def _safe_prob_up(model, X_input) -> np.ndarray:
         classes = list(model.classes_)
         probs   = model.predict_proba(X_input)
@@ -491,23 +591,28 @@ def train_ml_model(df, horizon: int = 5, threshold: float = 0.02, market_type: s
     idx = TRAIN_WINDOW
     lgbm_model = _make_lgbm()
 
-    while idx + TEST_WINDOW <= len(X):
-        X_tr = X.iloc[idx - TRAIN_WINDOW : idx]
-        y_tr = y.iloc[idx - TRAIN_WINDOW : idx]
+    # Purge boşluğu: eğitim penceresinin son `horizon` satırının hedefi test
+    # dönemindeki fiyatlara bakar; bu satırlar atılmazsa OOS doğruluk şişer.
+    purge = max(1, int(horizon))
+    while validate and idx + TEST_WINDOW <= len(X):
+        X_tr = X.iloc[idx - TRAIN_WINDOW : idx - purge]
+        y_tr = y.iloc[idx - TRAIN_WINDOW : idx - purge]
         X_te = X.iloc[idx : idx + TEST_WINDOW]
         y_te = y.iloc[idx : idx + TEST_WINDOW]
 
-        if y_tr.nunique() < 2 or y_te.nunique() < 2:
+        # Test penceresinin tek sınıf olması sorun değil (doğruluk yine ölçülür);
+        # bu pencereleri atlamak sessiz dönemleri testten çıkarıp sonucu çarpıtır.
+        if y_tr.nunique() < 2:
             idx += TEST_WINDOW
             continue
 
-        rf = _make_rf()
-        et = _make_et()
+        rf = _make_rf(fold_n_est)
+        et = _make_et(fold_n_est)
         rf.fit(X_tr, y_tr)
         et.fit(X_tr, y_tr)
 
         if lgbm_model is not None:
-            lgbm_fold = _make_lgbm()
+            lgbm_fold = _make_lgbm(fold_n_est)
             try:
                 lgbm_fold.fit(X_tr, y_tr)
                 lgbm_prob = _safe_prob_up(lgbm_fold, X_te)
@@ -519,24 +624,25 @@ def train_ml_model(df, horizon: int = 5, threshold: float = 0.02, market_type: s
 
         ensemble_pred = (avg_prob >= 0.5).astype(int)
         fold_scores.append(accuracy_score(y_te, ensemble_pred))
+        _record_oos(avg_prob, y_tr, y_te)
         idx += TEST_WINDOW
 
-    if not fold_scores:
+    if validate and not fold_scores:
         cv_splits = min(5, max(3, len(X) // 40))
-        tscv = TimeSeriesSplit(n_splits=cv_splits)
+        tscv = TimeSeriesSplit(n_splits=cv_splits, gap=purge)
         for tr_idx, te_idx in tscv.split(X):
             X_tr, X_te = X.iloc[tr_idx], X.iloc[te_idx]
             y_tr, y_te = y.iloc[tr_idx], y.iloc[te_idx]
-            if y_tr.nunique() < 2 or y_te.nunique() < 2:
+            if y_tr.nunique() < 2:
                 continue
-            rf = _make_rf()
-            et = _make_et()
+            rf = _make_rf(fold_n_est)
+            et = _make_et(fold_n_est)
             rf.fit(X_tr, y_tr)
             et.fit(X_tr, y_tr)
 
             if _LGBM_AVAILABLE:
                 try:
-                    lgbm_ts = _make_lgbm()
+                    lgbm_ts = _make_lgbm(fold_n_est)
                     lgbm_ts.fit(X_tr, y_tr)
                     lgbm_prob = _safe_prob_up(lgbm_ts, X_te)
                     avg_prob  = (_safe_prob_up(rf, X_te) + _safe_prob_up(et, X_te) + lgbm_prob) / 3
@@ -545,8 +651,9 @@ def train_ml_model(df, horizon: int = 5, threshold: float = 0.02, market_type: s
             else:
                 avg_prob = (_safe_prob_up(rf, X_te) + _safe_prob_up(et, X_te)) / 2
             fold_scores.append(accuracy_score(y_te, (avg_prob >= 0.5).astype(int)))
+            _record_oos(avg_prob, y_tr, y_te)
 
-    if not fold_scores:
+    if validate and not fold_scores:
         raise ValueError("ML çapraz doğrulama için yeterli sınıf çeşitliliği bulunamadı.")
 
     rf_final = _make_rf()
@@ -568,9 +675,46 @@ def train_ml_model(df, horizon: int = 5, threshold: float = 0.02, market_type: s
         except Exception:
             pass
 
-    up_probability = ((rf_up + et_up + lgbm_up) / n_models) * 100
-    accuracy       = float(np.mean(fold_scores) * 100)
-    return up_probability, accuracy
+    raw_up   = float((rf_up + et_up + lgbm_up) / n_models)
+    accuracy = float(np.mean(fold_scores) * 100) if fold_scores else float('nan')
+
+    p_oos = np.asarray(oos_probs, dtype=float)
+    t_oos = np.asarray(oos_true, dtype=int)
+    calibrated = False
+    up_probability = raw_up * 100
+    # Doğrulama katları yarı sayıda ağaçla eğitildi; son modelin skoru bu eğriye
+    # yaklaşık olarak oturur. En az 100 OOS gün ve iki sınıf yoksa kalibre edilmez.
+    if len(p_oos) >= 100 and len(np.unique(t_oos)) == 2:
+        iso = IsotonicRegression(y_min=0.0, y_max=1.0, out_of_bounds='clip')
+        iso.fit(p_oos, t_oos)
+        up_probability = float(iso.predict([raw_up])[0]) * 100
+        calibrated = True
+
+    if not return_details:
+        return up_probability, accuracy
+
+    details = {
+        'up_prob': up_probability,
+        'raw_up_prob': raw_up * 100,
+        'calibrated': calibrated,
+        'accuracy': accuracy,
+        'baseline_accuracy': float('nan'),
+        'base_rate': float(y.mean() * 100),
+        'precision_up': float('nan'),
+        'n_up_calls': 0,
+        'oos_base_rate': float('nan'),
+        'n_oos': int(len(p_oos)),
+    }
+    if len(p_oos):
+        up_calls = p_oos >= 0.5
+        details.update({
+            # Fold doğrulukları gün sayısıyla orantılı olduğu için havuzlanmış taban da karşılaştırılabilir
+            'baseline_accuracy': float((np.asarray(oos_naive) == t_oos).mean() * 100),
+            'precision_up': float(t_oos[up_calls].mean() * 100) if up_calls.any() else float('nan'),
+            'n_up_calls': int(up_calls.sum()),
+            'oos_base_rate': float(t_oos.mean() * 100),
+        })
+    return details
 
 
 def get_risk_management(current_price, atr_value):
@@ -581,6 +725,7 @@ def get_risk_management(current_price, atr_value):
 
 
 def fast_ml_filter(df, min_prob=52.0, market_type='us'):
+    """Tarama için hızlı ML filtresi: walk-forward doğrulama yapılmaz (validate=False)."""
     try:
         df = calculate_technical_indicators(df)
         ml_features = ['SMA_20', 'SMA_50', 'RSI', 'MACD', 'MACD_Signal', 'ATR', 'OBV',
@@ -591,64 +736,161 @@ def fast_ml_filter(df, min_prob=52.0, market_type='us'):
             return False, 0, 0, "Temiz teknik veri bulunamadi."
         last_rsi = df_clean['RSI'].iloc[-1]
         cfg       = _MARKET_DEFAULTS.get(market_type, _MARKET_DEFAULTS['us'])
-        up_prob, _ = train_ml_model(df, horizon=cfg['horizon'], threshold=cfg['threshold'], market_type=market_type)
+        up_prob, _ = train_ml_model(df, horizon=cfg['horizon'], threshold=cfg['threshold'],
+                                    market_type=market_type, validate=False)
         return (True, up_prob, last_rsi, None) if up_prob >= min_prob else (False, up_prob, last_rsi, None)
     except Exception as exc:
         return False, 0, 0, str(exc)
 
 
+def _batch_history(tickers, period="2y"):
+    """Birden çok sembolün günlük geçmişini TEK yfinance isteğiyle (paralel thread'lerle) indirir.
+
+    Dönüş: {ticker: DataFrame}. Toplu indirmede eksik kalan semboller fetch_data ile tek tek denenir.
+    """
+    out = {}
+    tickers = list(dict.fromkeys(tickers))
+    if not tickers:
+        return out
+    try:
+        raw = yf.download(tickers, period=period, interval="1d", group_by="ticker",
+                          threads=True, progress=False)
+        for t in tickers:
+            try:
+                sub = raw[t] if isinstance(raw.columns, pd.MultiIndex) else raw
+                sub = sub.dropna(subset=['Close'])
+                if not sub.empty:
+                    out[t] = sub.copy()
+            except Exception:
+                pass
+    except Exception:
+        pass
+    for t in tickers:
+        if t not in out:
+            try:
+                out[t], _ = fetch_data(t, period=period)
+            except Exception:
+                pass
+    return out
+
+
+def _bist_fundamentals(bp, symbol, max_price, pe_max, market_cap_min):
+    """borsapy ile tek BIST hissesinin hızlı temel verisini çeker.
+
+    Dönüş: (geçti_mi, borsapy_data). Filtreye takılırsa geçti_mi=False.
+    """
+    data = {"Son Temettü": "Bilinmiyor", "Yabancı Oranı": "%-"}
+    if bp is None:
+        return True, data
+    try:
+        bt = bp.Ticker(symbol)
+        f_info = bt.fast_info
+        last_price = f_info.get("last_price", 0) or 0
+        if last_price > max_price or last_price == 0:
+            return False, data
+        pe = f_info.get("pe_ratio")
+        if pe_max and (pe is None or pe > pe_max or pe <= 0):
+            return False, data
+        mcap = f_info.get("market_cap", 0) or 0
+        if market_cap_min and mcap < (market_cap_min * 1e6):
+            return False, data
+        data["Yabancı Oranı"] = f"%{f_info['foreign_ratio']:.2f}" if f_info.get('foreign_ratio') else "%-"
+        data["Halka Açıklık"] = f"%{f_info['free_float']:.2f}" if f_info.get('free_float') else "%-"
+        data["F/K"] = f"{pe:.2f}" if pe else "N/A"
+        try:
+            divs = bt.dividends
+            data["Son Temettü"] = (f"{divs['Amount'].iloc[0]:.2f} TL"
+                                   if divs is not None and not divs.empty else "Yok")
+        except Exception:
+            pass
+    except Exception:
+        pass
+    return True, data
+
+
 def screen_bist_stocks(index_name='XU100', max_price=500.0, min_prob=52.0, pe_max=None, market_cap_min=None):
-    """BIST endeks bileşenlerini canlı çeker ve gelişmiş filtrelerle tarar."""
-    champions, scan_errors = [], []
+    """BIST endeks bileşenlerini canlı çeker ve gelişmiş filtrelerle tarar.
+
+    Hız: temel veriler paralel, fiyat geçmişi tek toplu istekle çekilir; ML yalnızca
+    tahmin modunda (walk-forward doğrulamasız) çalışır.
+
+    Dönüş: (champions, scan_errors, notice)  — notice, endeks listesi
+    alınamadığında kullanıcıya gösterilecek uyarı ya da None.
+    """
+    champions, scan_errors, notice = [], [], None
+    _fallback = ['THYAO', 'TUPRS', 'ASELS', 'KCHOL', 'GARAN', 'EREGL', 'ISCTR']
+    bp = None
     try:
         import borsapy as bp
         idx = bp.Index(index_name)
         bist_universe = idx.component_symbols
         if not bist_universe:
-            bist_universe = ['THYAO', 'TUPRS', 'ASELS', 'KCHOL', 'GARAN', 'EREGL', 'ISCTR']
+            raise ValueError("endeks bileşen listesi boş döndü")
     except Exception as e:
-        scan_errors.append(f"Endeks listesi alınamadı ({index_name}): {e}")
-        bist_universe = ['THYAO', 'TUPRS', 'ASELS', 'KCHOL', 'GARAN', 'EREGL', 'ISCTR']
+        bist_universe = _fallback
+        notice = (f"{index_name} bileşen listesi alınamadı ({str(e)[:80]}). Endeks yerine yalnızca "
+                  f"{len(_fallback)} büyük BIST hissesi tarandı. Tam tarama için 'borsapy' paketini kurun.")
+    if (pe_max or market_cap_min) and bp is None:
+        notice = (notice or "") + " F/K ve piyasa değeri filtreleri 'borsapy' olmadan uygulanamıyor."
 
-    for symbol in bist_universe:
+    # 1) Temel veriler (ağ ağırlıklı) paralel
+    fundamentals = {}
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        futs = {ex.submit(_bist_fundamentals, bp, s, max_price, pe_max, market_cap_min): s
+                for s in bist_universe}
+        for fut in as_completed(futs):
+            fundamentals[futs[fut]] = fut.result()
+    passed = [s for s in bist_universe if fundamentals.get(s, (True, {}))[0]]
+
+    # 2) Fiyat geçmişi tek toplu istekle
+    histories = _batch_history([f"{s}.IS" for s in passed], period="2y")
+
+    # 3) ML (CPU ağırlıklı; modeller zaten çok çekirdekli) sıralı
+    for symbol in passed:
         t = f"{symbol}.IS"
         try:
-            borsapy_data = {"Son Temettü": "Bilinmiyor", "Yabancı Oranı": "%-"}
-            try:
-                bt = bp.Ticker(symbol)
-                f_info = bt.fast_info
-                last_price = f_info.get("last_price", 0)
-                if last_price > max_price or last_price == 0: continue
-                pe = f_info.get("pe_ratio")
-                if pe_max and (pe is None or pe > pe_max or pe <= 0): continue
-                mcap = f_info.get("market_cap", 0)
-                if market_cap_min and mcap < (market_cap_min * 1e6): continue
-                borsapy_data["Yabancı Oranı"] = f"%{f_info.get('foreign_ratio', '-'):.2f}" if f_info.get('foreign_ratio') else "%-"
-                borsapy_data["Halka Açıklık"] = f"%{f_info.get('free_float', '-'):.2f}" if f_info.get('free_float') else "%-"
-                borsapy_data["F/K"] = f"{pe:.2f}" if pe else "N/A"
-                try:
-                    divs = bt.dividends
-                    if divs is not None and not divs.empty:
-                        borsapy_data["Son Temettü"] = f"{divs['Amount'].iloc[0]:.2f} TL"
-                    else: borsapy_data["Son Temettü"] = "Yok"
-                except: pass
-            except: pass
-            hist, _ = fetch_data(t, period="2y")
-            if hist.empty: continue
+            hist = histories.get(t)
+            if hist is None or hist.empty:
+                scan_errors.append(f"{t}: veri yok")
+                continue
             current_price = float(hist['Close'].iloc[-1])
             if current_price > max_price or current_price == 0:
                 continue
             is_champion, prob, rsi, err = fast_ml_filter(hist, min_prob=min_prob, market_type='bist')
             if is_champion:
-                champions.append({"Ticker": t, "Prob": prob, "RSI": rsi, "Price": current_price, "Borsapy": borsapy_data})
+                champions.append({"Ticker": t, "Prob": prob, "RSI": rsi, "Price": current_price,
+                                  "Borsapy": fundamentals[symbol][1]})
             if err: scan_errors.append(f"{t}: {err}")
             if len(champions) >= 15: break
         except Exception as exc:
             scan_errors.append(f"{symbol}: {exc}")
-    return champions, scan_errors
+    return champions, scan_errors, notice
+
+
+# Finviz erişilemezse taranacak yedek evren (yüksek likiditeli ABD hisseleri)
+_US_FALLBACK_UNIVERSE = [
+    'AAPL', 'MSFT', 'NVDA', 'AMZN', 'GOOGL', 'META', 'TSLA', 'AMD', 'INTC', 'NFLX',
+    'JPM', 'BAC', 'WFC', 'XOM', 'CVX', 'PFE', 'KO', 'PEP', 'DIS', 'NKE',
+    'F', 'GM', 'T', 'VZ', 'UBER', 'PLTR', 'SOFI', 'NIO', 'SNAP', 'RIVN',
+]
+
+
+def _price_filter_ok(price: float, price_filter: str) -> bool:
+    """'Under $5' / 'Over $10' / 'Any' biçimindeki Finviz fiyat filtresini uygular."""
+    m = re.match(r'(Under|Over)\s*\$(\d+(?:\.\d+)?)', price_filter or '')
+    if not m:
+        return True
+    limit = float(m.group(2))
+    return price < limit if m.group(1) == 'Under' else price > limit
 
 
 def screen_us_stocks(price_filter='Under $5', sector_filter='Any', min_prob=52.0, limit=50):
+    """ABD hisselerini Finviz ile filtreler; Finviz erişilemezse yedek evrene geçer.
+
+    Dönüş: (champions, scan_errors, notice)  — notice, kullanıcıya gösterilecek
+    önemli bilgi (örn. Finviz engeli) ya da None.
+    """
+    notice = None
     try:
         from finvizfinance.screener.overview import Overview
         foverview = Overview()
@@ -657,19 +899,31 @@ def screen_us_stocks(price_filter='Under $5', sector_filter='Any', min_prob=52.0
         foverview.set_filter(filters_dict=f_dict)
         df_fv   = foverview.screener_view(limit=limit, verbose=0)
         tickers = df_fv['Ticker'].head(limit).tolist()
-        champions, scan_errors = [], []
-        for t in tickers:
-            try:
-                hist, _ = fetch_data(t, period="2y")
-                is_champion, prob, rsi, err = fast_ml_filter(hist, min_prob=min_prob, market_type='us')
-                if is_champion:
-                    champions.append({"Ticker": t, "Prob": prob, "RSI": rsi, "Price": hist['Close'].iloc[-1]})
-                if err: scan_errors.append(f"{t}: {err}")
-                if len(champions) >= 10: break
-            except Exception as exc: scan_errors.append(f"{t}: {exc}")
-        return champions, scan_errors
     except Exception as exc:
-        return [], [f"Finviz Error: {exc}"]
+        tickers = list(_US_FALLBACK_UNIVERSE)
+        notice = (f"Finviz şu an erişilemiyor ({str(exc)[:80]}). Yedek listedeki "
+                  f"{len(tickers)} büyük ABD hissesi tarandı"
+                  + ("; sektör filtresi bu modda uygulanamıyor." if sector_filter != 'Any' else "."))
+
+    histories = _batch_history(tickers, period="2y")
+    champions, scan_errors = [], []
+    for t in tickers:
+        try:
+            hist = histories.get(t)
+            if hist is None or hist.empty:
+                scan_errors.append(f"{t}: veri yok")
+                continue
+            price = float(hist['Close'].iloc[-1])
+            if notice and not _price_filter_ok(price, price_filter):
+                continue
+            is_champion, prob, rsi, err = fast_ml_filter(hist, min_prob=min_prob, market_type='us')
+            if is_champion:
+                champions.append({"Ticker": t, "Prob": prob, "RSI": rsi, "Price": price})
+            if err: scan_errors.append(f"{t}: {err}")
+            if len(champions) >= 10: break
+        except Exception as exc:
+            scan_errors.append(f"{t}: {exc}")
+    return champions, scan_errors, notice
 
 
 def calculate_portfolio_optimization(tickers, period="1y"):
@@ -713,8 +967,8 @@ def get_social_sentiment_mock(ticker, current_price, rsi):
     is_troll  = random.random() < 0.25
     trust     = random.uniform(20, 50) if is_troll else random.uniform(65, 95)
     trend     = "Aşırı Fomo (Greed)" if base_hype > 75 else "Yükselişte (Bullish)" if base_hype > 55 else "Korku (Fear)" if base_hype < 25 else "Düşüşte (Bearish)" if base_hype < 45 else "Nötr"
-    pos_ph  = ["🚀 Aya uçuyoruz!", "Büyük kırılım geliyor hacalan", "İnanılmaz bir hacim var 🔥", "Dipten toplayın!"]
-    neg_ph  = ["Rug pull geliyor kaçın", "Fiyatlandı, ben short giriyorum", "Çöküş başladı 📉", "Ölü kedi sıçraması (Dead cat bounce)"]
+    pos_ph  = ["Aya uçuyoruz!", "Büyük kırılım geliyor hacalan", "İnanılmaz bir hacim var", "Dipten toplayın!"]
+    neg_ph  = ["Rug pull geliyor kaçın", "Fiyatlandı, ben short giriyorum", "Çöküş başladı", "Ölü kedi sıçraması (Dead cat bounce)"]
     troll_ph = ["Babam içeride çalışıyor kesin bilgi hemen alın!!", "Yarın garanti 1000x yapacak, evinizi arabayı satın", "CEO hapse girdi (yalan haber) hemen satın!!!"]
     posts = []
     for i in range(5):
@@ -729,8 +983,8 @@ def get_social_sentiment_mock(ticker, current_price, rsi):
         "is_simulated": True,
         "posts": posts,
         "warning": (
-            "🚨 DİKKAT: Verilerin çoğunda SPAM/TROLL bot manipülasyonu tespit edildi!" if is_troll
-            else "✅ Sosyal medya paylaşımları büyük oranda doğal ve organik görünüyor."
+            "DİKKAT: Verilerin çoğunda SPAM/TROLL bot manipülasyonu tespit edildi!" if is_troll
+            else "Sosyal medya paylaşımları büyük oranda doğal ve organik görünüyor."
         )
     }
 
@@ -745,10 +999,10 @@ def calculate_fibonacci_and_patterns(df):
     prices, patterns = recent_df['Close'].values, []
     peaks, troughs = argrelextrema(prices, np.greater, order=5)[0], argrelextrema(prices, np.less, order=5)[0]
     if len(peaks) >= 2:
-        if abs(prices[peaks[-2]] - prices[peaks[-1]]) / prices[peaks[-2]] < 0.02: patterns.append("⚠️ **Olası İkili Tepe Formasyonu**")
+        if abs(prices[peaks[-2]] - prices[peaks[-1]]) / prices[peaks[-2]] < 0.02: patterns.append("**Olası İkili Tepe Formasyonu**")
     if len(troughs) >= 2:
-        if abs(prices[troughs[-2]] - prices[troughs[-1]]) / prices[troughs[-2]] < 0.02: patterns.append("📈 **Olası İkili Dip Formasyonu**")
-    if not patterns: patterns.append("🔍 Keskin bir formasyon tespit edilmedi.")
+        if abs(prices[troughs[-2]] - prices[troughs[-1]]) / prices[troughs[-2]] < 0.02: patterns.append("**Olası İkili Dip Formasyonu**")
+    if not patterns: patterns.append("Keskin bir formasyon tespit edilmedi.")
     return fib_levels, patterns
 
 
@@ -782,16 +1036,18 @@ def fetch_midas_news(ticker):
     except: pass
     return news_list
 
+@st.cache_data(ttl=1800, show_spinner=False)
 def get_finbert_sentiment(ticker_symbol):
-    """FinBERT duygu analizi — paralel çeviri + toplu (batch) inference."""
+    """FinBERT duygu analizi — paralel çeviri + toplu (batch) inference.
+
+    30 dk önbelleklidir: aynı hisse için haber çekme/çeviri/model tekrar çalışmaz.
+    """
     all_news = []
     if ".IS" in ticker_symbol: all_news.extend(fetch_kap_news_rss(ticker_symbol))
     all_news.extend(fetch_tradingview_news(ticker_symbol))
     all_news.extend(fetch_midas_news(ticker_symbol))
-    try:
-        y_news = yf.Ticker(ticker_symbol).news
-        for item in y_news[:5]: all_news.append({"title": item['title'], "link": item['link'], "source": "Yahoo Finance"})
-    except: pass
+    for item in yahoo_news_items(ticker_symbol, limit=5):
+        all_news.append({"title": item['title'], "link": item['link'], "source": "Yahoo Finance"})
     if not all_news: return 0, []
     try:
         pipe = get_sentiment_pipeline()
@@ -873,8 +1129,8 @@ def screen_tefas_funds(fund_type="YAT", min_return_1y=50.0):
         try:
             # First establishing session cookies
             session = requests.Session()
-            session.get("https://www.tefas.gov.tr/FonKarsilastirma.aspx", headers=headers, timeout=5, verify=False)
-            r = session.post(url, data=data, headers=headers, timeout=10, verify=False)
+            session.get("https://www.tefas.gov.tr/FonKarsilastirma.aspx", headers=headers, timeout=5)
+            r = session.post(url, data=data, headers=headers, timeout=10)
             if r.status_code == 200:
                 json_data = r.json()
                 funds = json_data.get("data", [])
@@ -897,7 +1153,7 @@ def screen_tefas_funds(fund_type="YAT", min_return_1y=50.0):
             df = manual_tefas_fetch(fund_type, min_return_1y)
             
         if df is None or df.empty:
-            return pd.DataFrame(), "⚠️ TEFAS şu an yoğun güvenlik koruması (WAF) altında. Lütfen bir süre sonra tekrar deneyin veya tefas.gov.tr adresinden manuel kontrol edin."
+            return pd.DataFrame(), "TEFAS şu an yoğun güvenlik koruması (WAF) altında. Lütfen bir süre sonra tekrar deneyin veya tefas.gov.tr adresinden manuel kontrol edin."
 
         # Unified column mapping
         col_map = {
@@ -914,5 +1170,5 @@ def screen_tefas_funds(fund_type="YAT", min_return_1y=50.0):
         
     except Exception as e:
         if "404" in str(e):
-            return pd.DataFrame(), "🚫 TEFAS Erişimi Engellendi: Site şu an bot trafiğini reddediyor. (Genel bir TEFAS sorunudur, kütüphane güncellemesi bekleniyor)."
+            return pd.DataFrame(), "TEFAS Erişimi Engellendi: Site şu an bot trafiğini reddediyor. (Genel bir TEFAS sorunudur, kütüphane güncellemesi bekleniyor)."
         return pd.DataFrame(), f"Sistem Hatası: {str(e)}"

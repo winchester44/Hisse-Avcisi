@@ -164,3 +164,14 @@ Desktop.ini
 reliability_report.csv
 scratch/
 *.log
+
+# Gün içi paper işlem defteri (yerel)
+day_trade_journal.json
+
+# Yalnızca referans için kopyalanmış dış repolar (~350 MB, uygulama import etmez)
+borsa için yeni araçlar/
+# Yerel yedekler (git geçmişi zaten tutuyor)
+_backup_old_versions/
+# Chrome eklentisi köprüsünün çalışma verisi
+extension_data.json
+pending_orders.json

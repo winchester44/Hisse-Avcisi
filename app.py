@@ -1,6 +1,7 @@
 import sys
 import os
 import warnings
+import json
 
 # Transformers ve diğer kütüphanelerin terminali kirleten 'Accessing __path__' uyarılarını gizle
 os.environ.setdefault("TRANSFORMERS_VERBOSITY", "error")
@@ -27,11 +28,14 @@ finbert_offline = os.getenv("FINBERT_OFFLINE_ONLY", "0")
 os.environ.setdefault("TRANSFORMERS_OFFLINE", finbert_offline)
 os.environ.setdefault("HF_HUB_OFFLINE", finbert_offline)
 
+import html as _html
 import streamlit as st
 import plotly.graph_objects as go
 import pandas as pd
+import numpy as np
 from stock_analyzer import (
     detect_market_type,
+    currency_label,
     fetch_data,
     calculate_technical_indicators,
     get_finbert_sentiment,
@@ -41,27 +45,201 @@ from stock_analyzer import (
     screen_bist_stocks,
     screen_tefas_funds,
     add_relative_strength,
+    get_stock_info,
+    usdtry_change,
 )
 from backtest_engine import run_vectorized_backtest
-from ai_integrations import run_kronos_prediction, run_trading_agents, run_ai_hedge_fund, check_and_push_hot_data
+from ai_integrations import (
+    run_kronos_prediction,
+    run_trading_agents,
+    check_and_push_hot_data,
+    run_legendary_investors_analysis,
+    run_bull_bear_debate_analysis,
+    run_finrobot_corporate_analysis,
+    run_freqtrade_smart_stops,
+    run_berkshire_moat_analysis,
+    run_finrl_regime_detection,
+)
 
-st.set_page_config(page_title="Finansal Yapay Zeka", layout="wide", initial_sidebar_state="expanded")
+st.set_page_config(page_title="Hisse Avcısı", layout="wide", initial_sidebar_state="expanded")
 
-st.title("📈 Profesyonel Borsa & Kripto Analiz Platformu")
-st.markdown("Bu sistem **Makine Öğrenmesi (Random Forest)**, **FinBERT (NLP)** ve **Gelişmiş İndikatörler** kullanarak piyasa verilerini analiz eder.")
+# ── Görsel sistem ────────────────────────────────────────────────────────────
+# Tek palet: grafikle aynı zemin (#0E1117), TradingView yükseliş/düşüş renkleri,
+# tek vurgu rengi (amber). Uyarı kutuları sakin, sol kenar çizgili notlara dönüşür.
+st.markdown("""
+<style>
+:root {
+  --bg:#0E1117; --panel:#161A22; --line:#262B36; --text:#D1D4DC; --muted:#8B93A1;
+  --up:#26A69A; --down:#EF5350; --accent:#D9A441; --note:#6F8BAF;
+}
+[data-testid="stMainBlockContainer"] { padding-top:3.4rem; max-width:1480px; }
+[data-testid="stSidebar"] h2, [data-testid="stSidebar"] h3 { font-size:.8rem !important; color:var(--muted); font-weight:600 !important;
+  text-transform:none; margin-top:.6rem; }
+h1, h2, h3, h4 { font-weight:600 !important; letter-spacing:-0.01em; }
+h2 { font-size:1.35rem !important; } h3 { font-size:1.12rem !important; } h4 { font-size:1rem !important; }
+
+/* Sayılar hizalı dursun */
+[data-testid="stMetricValue"], [data-testid="stMetricDelta"], table, .num { font-variant-numeric:tabular-nums; }
+[data-testid="stMetric"] { background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:10px 14px; }
+[data-testid="stMetricLabel"] { color:var(--muted); }
+[data-testid="stMetricValue"] { font-size:1.4rem; font-weight:600; }
+
+/* Uyarı kutuları: renkli dolgu yerine nötr kart + sol çizgi */
+[data-testid="stAlertContainer"] { background:var(--panel) !important; border:1px solid var(--line);
+  border-left:3px solid var(--note); border-radius:4px; color:var(--text) !important; }
+[data-testid="stAlertContainer"] * { color:var(--text); }
+[data-testid="stAlertContainer"]:has([data-testid="stAlertContentError"])   { border-left-color:var(--down); }
+[data-testid="stAlertContainer"]:has([data-testid="stAlertContentSuccess"]) { border-left-color:var(--up); }
+[data-testid="stAlertContainer"]:has([data-testid="stAlertContentWarning"]) { border-left-color:var(--accent); }
+
+/* Üst başlık */
+.app-head { display:flex; align-items:baseline; gap:14px; flex-wrap:wrap;
+  border-bottom:1px solid var(--line); padding-bottom:10px; margin-bottom:18px; }
+.app-head .name { font-size:1.25rem; font-weight:600; color:var(--text); }
+.app-head .sub  { font-size:.85rem; color:var(--muted); }
+
+/* Ortak kartlar */
+.card, .quant-card, .bt-card { background:var(--panel); border:1px solid var(--line);
+  border-radius:6px; padding:14px 18px; margin-bottom:10px; }
+.label, .quant-label, .bt-label { font-size:.78rem; color:var(--muted); margin-bottom:4px; }
+.quant-value { font-size:1.1rem; font-weight:600; color:var(--text); font-variant-numeric:tabular-nums; }
+.bt-val-pos, .bt-val-neg, .bt-val-neu { font-size:1.45rem; font-weight:600; font-variant-numeric:tabular-nums; }
+.bt-val-pos { color:var(--up); } .bt-val-neg { color:var(--down); } .bt-val-neu { color:var(--text); }
+.bt-sub { font-size:.78rem; color:var(--muted); margin-top:2px; }
+.vote-bull { color:var(--up); font-weight:600; } .vote-bear { color:var(--down); font-weight:600; }
+.vote-neut { color:var(--muted); }
+.bt-badge-buy, .bt-badge-sell, .bt-badge-hold { display:inline-block; border-radius:3px; padding:0 7px;
+  font-size:.74rem; font-weight:600; border:1px solid currentColor; }
+.bt-badge-buy { color:var(--up); } .bt-badge-sell { color:var(--down); } .bt-badge-hold { color:var(--muted); }
+
+/* Sinyal başlığı (Quant-AI) */
+.quant-badge { display:flex; align-items:baseline; gap:12px; background:var(--panel);
+  border:1px solid var(--line); border-left:4px solid var(--muted); border-radius:6px;
+  padding:14px 20px; margin-bottom:8px; font-size:1.6rem; font-weight:600; color:var(--text); }
+.quant-buy { border-left-color:var(--up); } .quant-sell { border-left-color:var(--down); }
+.quant-hold { border-left-color:var(--muted); }
+
+/* Sonuç özeti (Backtest / Quantstats) */
+.hero { background:var(--panel); border:1px solid var(--line); border-left:4px solid var(--muted);
+  border-radius:6px; padding:14px 20px; margin-bottom:14px; }
+.hero .label { margin:0; }
+.hero .big { font-size:1.9rem; font-weight:600; margin:4px 0; font-variant-numeric:tabular-nums; }
+.hero .meta { font-size:.86rem; color:var(--muted); }
+.hero .meta b { color:var(--text); font-weight:600; }
+</style>
+""", unsafe_allow_html=True)
+
+
+def esc(value) -> str:
+    """unsafe_allow_html bloklarına giren dış/kullanıcı metnini HTML'den kaçırır."""
+    return _html.escape(str(value), quote=True)
+
+
+def safe_fetch(ticker: str, period: str):
+    """fetch_data'yı çağırır; sembol bulunamazsa kullanıcıya anlaşılır mesaj gösterip sayfayı durdurur."""
+    try:
+        df, resolved = fetch_data(ticker, period=period)
+    except ValueError:
+        df, resolved = None, ticker
+    except Exception as exc:
+        st.error(f"Veri sağlayıcıya ulaşılamadı ({exc}). İnternet bağlantınızı kontrol edip tekrar deneyin.")
+        st.stop()
+    if df is None or df.empty:
+        st.error(f"'{ticker}' için veri bulunamadı. Sembolü kontrol edin "
+                 "(ör. AAPL, BTC-USD, THYAO veya THYAO.IS).")
+        st.stop()
+    return df, resolved
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def cached_hot_data(ticker: str) -> dict:
+    """Son 5 dakikalık KAP/Yahoo bildirim kontrolü. Her tıklamada ~2 sn ağ isteği
+    yapmaması için 5 dk önbelleklidir."""
+    try:
+        return check_and_push_hot_data(ticker)
+    except Exception:
+        return {"has_alert": False, "message": ""}
+
+
+@st.cache_data(ttl=900, show_spinner=False)
+def cached_market_regime(ticker: str) -> dict:
+    """tradingview-mcp piyasa rejimi (ADX) — 15 dk önbellekli."""
+    from tradingview_mcp.core.services.backtest_service import detect_market_regime
+    return detect_market_regime(ticker)
+
+
+_TR_AY = ["Oca", "Şub", "Mar", "Nis", "May", "Haz", "Tem", "Ağu", "Eyl", "Eki", "Kas", "Ara"]
+
+
+def _tr_date_axis(fig):
+    """Tarih eksenli Plotly grafiklerinde ay adlarını Türkçe yazar (Plotly varsayılanı İngilizce)."""
+    import datetime as _dt
+    xs = []
+    for tr in fig.data:
+        x = getattr(tr, "x", None)
+        if x is None or len(x) == 0:
+            continue
+        first = x[0]
+        if not isinstance(first, (_dt.date, np.datetime64)):
+            return  # tarih ekseni değil; dokunma
+        xs.append(pd.to_datetime(pd.Series(list(x)), errors="coerce"))
+    if not xs:
+        return
+    allx = pd.concat(xs).dropna()
+    if allx.empty:
+        return
+    lo, hi = allx.min(), allx.max()
+    days = (hi - lo).days
+    if days < 45:
+        step = max(1, days // 7)
+        ticks = pd.date_range(lo.normalize(), hi, freq=f"{step}D")
+        text = [f"{t.day} {_TR_AY[t.month - 1]}" for t in ticks]
+    else:
+        months = days / 30.4
+        step = next(s for s in (1, 2, 3, 6, 12, 24, 60) if months / s <= 8)
+        ticks = pd.date_range(lo.to_period("M").to_timestamp(), hi, freq=f"{step}MS")
+        ticks = ticks[ticks >= lo]
+        text = [f"{_TR_AY[t.month - 1]} {t.year}" for t in ticks]
+    fig.update_xaxes(tickvals=list(ticks), ticktext=text, hoverformat="%d.%m.%Y")
+
+
+def show_fig(fig, **kwargs):
+    """st.plotly_chart sarmalayıcısı: tam genişlik + Türkçe tarih ekseni."""
+    try:
+        _tr_date_axis(fig)
+    except Exception:
+        pass  # eksen etiketi süsü; hata grafiği engellememeli
+    kwargs.setdefault("width", "stretch")
+    st.plotly_chart(fig, **kwargs)
+
+
+def fmt_pct(value, digits: int = 2) -> str:
+    """0.123 → '%12.30'; değer yoksa 'Veri yok'."""
+    try:
+        return f"%{float(value) * 100:.{digits}f}" if value is not None else "Veri yok"
+    except (TypeError, ValueError):
+        return "Veri yok"
+
+
+def fmt_num(value, fmt: str = "{:.2f}", missing: str = "Veri yok") -> str:
+    """Sayıyı biçimlendirir; None/geçersiz ise 'Veri yok'."""
+    try:
+        return fmt.format(float(value)) if value is not None else missing
+    except (TypeError, ValueError):
+        return missing
+
+st.markdown("<div class='app-head'><span class='name'>Hisse Avcısı</span><span class='sub'>BIST · ABD · Kripto — teknik analiz, makine öğrenmesi ve backtest. Yatırım tavsiyesi değildir.</span></div>", unsafe_allow_html=True)
 
 # Sidebar
-st.sidebar.header("Piyasa Modu")
-mode = st.sidebar.radio("Platformu Seçin", [
+mode = st.sidebar.radio("Modül", [
     "Bireysel Hisse Analizi",
-    "🧠 Quant-AI Sinyal Motoru",
-    "📈 Backtest Simülatörü",
-    "🤖 Gelişmiş AI Hisse Tarama",
-    "💼 Portföy Optimizasyonu (Markowitz)",
-    "🌍 Makro Ekonomi ve Global",
-    "🤖 Otomatik Al-Sat & Paper Trading (Bot)",
-    "📊 Performans Raporu (Quantstats)",
-    "📱 Telegram Bot Ayarları"
+    "Quant-AI Sinyal Motoru",
+    "Backtest Simülatörü",
+    "Hisse Tarama",
+    "Portföy Optimizasyonu (Markowitz)",
+    "Makro Ekonomi",
+    "Al-Sat Simülasyonu (Bot)",
+    "Performans Raporu (Quantstats)",
 ])
 
 if mode == "Bireysel Hisse Analizi":
@@ -76,8 +254,8 @@ if mode == "Bireysel Hisse Analizi":
     if st.session_state.get('run_analysis', False):
         active_ticker = st.session_state.get('active_ticker', ticker_input)
         try:
-            with st.spinner(f"{active_ticker} için geçmiş veriler yükleniyor..."):
-                df, final_ticker = fetch_data(active_ticker, period="2y")
+            with st.spinner(f"{active_ticker} için geçmiş veriler yükleniyor…"):
+                df, final_ticker = safe_fetch(active_ticker, "2y")
                 df = calculate_technical_indicators(df)
                 df = add_relative_strength(df, final_ticker)   # RS vs benchmark
 
@@ -86,22 +264,23 @@ if mode == "Bireysel Hisse Analizi":
             
             # Sıcak Veri (Hot-Data) Kontrolü ve Bildirimi
             try:
-                hot_res = check_and_push_hot_data(final_ticker)
+                hot_res = cached_hot_data(final_ticker)
                 if hot_res.get('has_alert', False):
-                    st.toast(hot_res.get('message', ''), icon="⚠️")
+                    st.toast(hot_res.get('message', ''))
                     st.sidebar.warning(hot_res.get('message', ''))
             except Exception:
                 pass
             
             # Tabs oluştur
-            tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs([
-                "📊 ML Tahmini & Grafikler", 
-                "📰 FinBERT Yapay Zeka", 
-                "⚡ Gerçek Zamanlı (MCP)",
-                "🧪 Backtesting & Risk",
-                "🌐 Sosyal Medya Radarı",
-                "📐 Formasyon AI & Fib",
-                "📚 RAG (Belge Okuma)"
+            tab1, tab2, tab3, tab4, tab5, tab6, tab8, tab9 = st.tabs([
+                "Grafik ve Tahmin", 
+                "Haber Duygusu", 
+                "Anlık Veri",
+                "Backtest ve Risk",
+                "Sosyal Medya",
+                "Formasyon ve Fibonacci",
+                "Yatırımcı Görüşleri",
+                "Şirket Karnesi"
             ])
 
             # ── Aktif sekme takibi (lazy-load guard) ──────────────────────
@@ -112,7 +291,7 @@ if mode == "Bireysel Hisse Analizi":
             
             with tab1:
                 # --- GRAFİK BÖLÜMÜ ---
-                st.subheader(f"{final_ticker} - Profesyonel TradingView Grafiği")
+                st.subheader(f"{final_ticker} — Fiyat Grafiği")
                 try:
                     from components.lightweight_chart import render_lightweight_chart
                     render_lightweight_chart(df, ticker_symbol=final_ticker, height=550)
@@ -124,88 +303,127 @@ if mode == "Bireysel Hisse Analizi":
                 
                 # --- MAKİNE ÖĞRENMESİ BÖLÜMÜ ---
                 with col1:
-                    st.subheader("🤖 Yapay Zeka Tahmin Motoru")
+                    st.subheader("Tahmin Modeli")
 
                     # Piyasa tipine göre parametreler
                     from stock_analyzer import _MARKET_DEFAULTS
                     _cfg      = _MARKET_DEFAULTS.get(_market_type, _MARKET_DEFAULTS['us'])
                     _horizon  = _cfg['horizon']
                     _thresh   = _cfg['threshold']
-                    _mkt_lbl  = {'us': '🇺🇸 ABD', 'bist': '🇹🇷 BIST', 'crypto': '₿ Kripto'}.get(_market_type, '🌐')
+                    _mkt_lbl  = {'us': 'ABD', 'bist': 'BIST', 'crypto': 'Kripto'}.get(_market_type, '')
 
-                    with st.spinner(f"Walk-forward model eğitiliyor ({_mkt_lbl} modu)..."):
-                        up_prob, acc = train_ml_model(df, horizon=_horizon,
-                                                      threshold=_thresh,
-                                                      market_type=_market_type)
+                    ml_model_trained = False
+                    ml = None
 
-                    # --- 1) Model Güvenilirliği (Walk-Forward OOS) ---
-                    st.metric("Walk-Forward OOS Doğruluğu", f"%{acc:.1f}")
-                    if acc >= 60:
-                        st.markdown("🟢 **Güvenilir model.** Walk-forward testlerde sinyal sağlam.")
-                    elif acc >= 50:
-                        st.markdown("🟡 **Orta seviye.** Yazı-turadan biraz iyi, garantisi yok.")
+                    with st.spinner(f"Walk-forward model eğitiliyor ({_mkt_lbl} modu)…"):
+                        # 2 yıllık grafik verisi yalnızca ~100 test günü bırakır; doğruluk ve
+                        # kalibrasyon için model 5 yıllık veriyle eğitilir. Alınamazsa 2 yıla düşülür.
+                        try:
+                            ml_df, _ = fetch_data(final_ticker, period="5y")
+                            ml_df = add_relative_strength(calculate_technical_indicators(ml_df), final_ticker)
+                            if len(ml_df) < len(df):
+                                ml_df = df
+                        except Exception:
+                            ml_df = df
+                        try:
+                            ml = train_ml_model(ml_df, horizon=_horizon, threshold=_thresh,
+                                                market_type=_market_type, return_details=True)
+                            ml_model_trained = True
+                        except ValueError as ve:
+                            ml_error_msg = str(ve)
+                        except Exception as e:
+                            ml_error_msg = f"Model eğitim hatası: {e}"
+
+                    _goal = f"{_horizon} gün içinde %{_thresh*100:.0f}+ yükseliş"
+                    if ml_model_trained:
+                        # --- 1) Model naif tahmini geçiyor mu? (Walk-Forward OOS) ---
+                        acc, base = ml['accuracy'], ml['baseline_accuracy']
+                        edge = acc - base
+                        a1, a2 = st.columns(2)
+                        a1.metric("Model Doğruluğu (OOS)", f"%{acc:.1f}",
+                                  f"{edge:+.1f} puan naif tahmine göre")
+                        a2.metric("Naif Tahmin Doğruluğu", f"%{base:.1f}", delta_color="off")
+                        if edge >= 3:
+                            st.success(f"Model, hiçbir şey bilmeyen naif tahmini {edge:.1f} puan geçiyor. "
+                                       "Zayıf bir sinyal olabilir; kazanç garantisi değildir.")
+                        elif edge > 0:
+                            st.warning(f"Model naif tahmini yalnızca {edge:.1f} puan geçiyor. "
+                                       "Bu fark şanstan ayırt edilemez.")
+                        else:
+                            st.error("Model, hiçbir şey bilmeyen naif tahminden daha iyi değil. "
+                                     "Bu hisse için yön tahminine güvenmeyin.")
+                        _prec = ml['precision_up']
+                        _prec_txt = (f"Model test döneminde {ml['n_up_calls']} gün 'yükselir' dedi; isabet oranı "
+                                     f"%{_prec:.1f} (test dönemindeki tüm günlerde hedef tutma oranı "
+                                     f"%{ml['oos_base_rate']:.1f})."
+                                     if ml['n_up_calls'] else "Test döneminde model hiç 'yükselir' demedi.")
+                        st.caption(
+                            f"Hedef: **{_goal}** ({_mkt_lbl} modu). Geçmişte hedefin tuttuğu günlerin oranı: "
+                            f"%{ml['base_rate']:.1f}. Naif tahmin her gün eğitim dönemindeki çoğunluğu "
+                            f"(çoğunlukla 'yükselmez') söyler; doğruluk %50 ile değil bununla karşılaştırılmalıdır. "
+                            f"{_prec_txt} {ml['n_oos']} günlük walk-forward testi."
+                        )
                     else:
-                        st.markdown("🔴 **Dikkat!** Bu hisse için model tahmin gücü düşük.")
-                    st.caption(
-                        f"📖 Model {_mkt_lbl} modunda eğitildi. "
-                        f"Hedef: **{_horizon} gün içinde %{int(_thresh*100)}+ yükseliş**. "
-                        f"Walk-forward OOS (çıkış örneklem) doğruluğu: **%{acc:.1f}**. "
-                        f"(%50 = rastgele, %60+ = iyi, %70+ = çok iyi) "
-                        f"| Yeni özellikler: ADX, Stochastic, Gap, Volume Spike, RS vs Benchmark"
-                    )
+                        st.info(
+                            f"**Model Eğitimi İçin Yetersiz Geçmiş (Yeni Halka Arz)**\n\n"
+                            f"Bu hisse senedi borsada henüz yeterince işlem görmemiştir (Mevcut: **{len(df)} gün**). "
+                            f"Makine Öğrenmesi (Random Forest / LightGBM) modelinin sağlıklı eğitilebilmesi için en az **60 işlem günü** geçmiş veri gereklidir.\n\n"
+                            f"*Aşağıdaki **Kronos Deep Learning** modelini veya sağ paneldeki **Teknik Göstergeler / Grafikler** bölümünü inceleyebilirsiniz.*"
+                        )
 
                     st.markdown("---")
-                    
+
                     # --- KRONOS FOUNDATION MODEL INTEGRATION ---
-                    if st.button("🚀 Kronos Deep Learning (Foundation Model) ile Tahmin Et", key="btn_kronos"):
-                        with st.spinner("Kronos K-line modeli yükleniyor ve tahmin yapılıyor... (HuggingFace'den model iniyorsa uzun sürebilir)"):
-                            # Sentiment destekli (Kronos + Sentiment Sinerjisi)
-                            try:
-                                sent_val, _ = get_finbert_sentiment(final_ticker)
-                            except:
-                                sent_val = 0.0
-                            
+                    if st.button("Kronos Deep Learning (Foundation Model) ile Tahmin Et", key="btn_kronos"):
+                        with st.spinner("Kronos K-line modeli yükleniyor ve tahmin yapılıyor… (ilk seferde model indirilir)"):
+                            # FinBERT sekmesinde duygu analizi zaten yapıldıysa onu kullan;
+                            # yapılmadıysa sırf bunun için torch+FinBERT (~30 sn, ~600 MB) yüklenmez.
+                            _fb = st.session_state.get(f'finbert_{final_ticker}')
+                            sent_val = _fb['score'] if _fb else None
                             k_prob, k_acc, k_pct = run_kronos_prediction(df, horizon=_horizon, sentiment_score=sent_val)
+                            if _fb is None:
+                                st.caption("Haber duygusu hesaba katılmadı (FinBERT sekmesinde analizi başlatırsanız Kronos onu da kullanır).")
                             if k_prob is not None:
                                 st.success(f"**Kronos Tahmini:** {_horizon} gün içinde beklenen getiri: %{k_pct*100:.2f}")
-                                up_prob = k_prob  # Gostergeleri guncellemek icin ez
+                                st.caption("Kronos'un bu hissedeki isabeti ölçülmedi; tahmin bir başlangıç fikri olarak okunmalı.")
                             else:
                                 st.error(f"Kronos tahmini basarisiz: {k_pct}")
 
                     st.markdown("---")
 
-                    # --- 2) Hedef Yön Tahmini (5 gün / %2+ eşiği) ---
-                    down_prob = 100 - up_prob
-                    if up_prob > 60:
-                        st.success(f"📈 **{_horizon} GÜNDE %{int(_thresh*100)}+ YÜKSELİŞ** — Olasılık: %{up_prob:.1f}")
-                        st.markdown(
-                            f"Model, önümüzdeki **{_horizon} gün** içinde bu hissenin "
-                            f"**%{int(_thresh*100)}+** yükseleceğini öngörüyor. "
-                            f"100 tahminden {up_prob:.0f}'inde eşik aşılırdı."
+                    # --- 2) Hedef Yön Tahmini (kalibre olasılık) ---
+                    if ml_model_trained:
+                        up_prob, _base_rate = ml['up_prob'], ml['base_rate']
+                        if not ml['calibrated']:
+                            st.warning(f"**{_goal}** — Ham model skoru: {up_prob:.1f}")
+                            st.markdown("Test dönemi kalibrasyon için çok kısa. Bu skor bir sıralama ölçüsüdür, "
+                                        "olasılık gibi okunmamalıdır.")
+                        else:
+                            _diff = up_prob - _base_rate
+                            _msg = (f"**{_goal}** — Olasılık: %{up_prob:.1f} "
+                                    f"(bu hissede ortalama %{_base_rate:.1f})")
+                            if _diff >= 10:
+                                st.success(_msg)
+                            elif _diff <= -10:
+                                st.error(_msg)
+                            else:
+                                st.warning(_msg)
+                            st.markdown(
+                                f"Geçmiş testlerde model bugünkü skoru verdiğinde, hissenin {_horizon} gün içinde "
+                                f"%{_thresh*100:.0f}+ yükselme oranı yaklaşık %{up_prob:.0f} oldu. "
+                                + ("Ortalamanın belirgin üstünde." if _diff >= 10 else
+                                   "Ortalamanın belirgin altında." if _diff <= -10 else
+                                   "Ortalamadan belirgin bir farkı yok.")
+                            )
+                        st.caption(
+                            f"Model; ADX, Stochastic, Gap, Volume Spike, RSI, MACD, SMA, Bollinger "
+                            f"ve benchmark'a göre göreli güç (RS) özelliklerini kullanır. Olasılık, "
+                            f"walk-forward test tahminleriyle kalibre edilir (isotonic regresyon)."
                         )
-                    elif up_prob < 40:
-                        st.error(f"📉 **{_horizon} GÜNDE DÜŞÜŞ / YATAY** — Yükseliş Olasılığı: %{up_prob:.1f}")
-                        st.markdown(
-                            f"Model, {_horizon} gün içinde %{int(_thresh*100)}+ yükseliş "
-                            f"için yeterli momentum göremiyor. "
-                            f"Yükselme şansı %{up_prob:.1f}, ayı/yatay şans %{down_prob:.1f}."
-                        )
-                    else:
-                        st.warning(f"⚖️ **Kararsız — {_horizon}G Yükseliş: %{up_prob:.1f} / Düşüş/Yatay: %{down_prob:.1f}")
-                        st.markdown(
-                            f"{_horizon} günlük %{int(_thresh*100)}+ yükseliş için "
-                            f"sinyal yeterince güçlü değil. "
-                            f"Diğer sekmelerdeki göstergeleri de inceleyin."
-                        )
-                    st.caption(
-                        f"📖 Model; ADX, Stochastic, Gap, Volume Spike, RSI, MACD, SMA, Bollinger "
-                        f"ve benchmark'a göre göreli güç (RS) özelliklerini kullanarak "
-                        f"{_horizon} günlük %{int(_thresh*100)}+ hareket olasılığını tahmin ediyor."
-                    )
                         
                 # --- İNDİKATÖR ÖZETLERİ ---
                 with col2:
-                    st.subheader("📊 Teknik Gösterge Özeti")
+                    st.subheader("Teknik Gösterge Özeti")
                     st.caption("Son işlem gününün kapanış değerleri baz alınmıştır.")
                     
                     rsi_val = df['RSI'].iloc[-1]
@@ -224,95 +442,95 @@ if mode == "Bireysel Hisse Analizi":
                     col_i2.metric("Hacim (OBV)", f"{df['OBV'].iloc[-1]:,.0f}")
                     
                     st.markdown("---")
-                    st.markdown("##### 🔍 Gösterge Yorumları")
+                    st.markdown("##### Gösterge Yorumları")
                     
                     # RSI detaylı yorum
                     if rsi_val > 80:
-                        st.error(f"🔴 **RSI = {rsi_val:.1f}** → Aşırı alım! Hisse çok pahalılaşmış, düzeltme riski yüksek.")
+                        st.error(f"**RSI = {rsi_val:.1f}** → Aşırı alım! Hisse çok pahalılaşmış, düzeltme riski yüksek.")
                     elif rsi_val > 70:
-                        st.warning(f"⚠️ **RSI = {rsi_val:.1f}** → Aşırı alım bölgesine girdi. Dikkatli olun, geri çekilme gelebilir.")
+                        st.warning(f"**RSI = {rsi_val:.1f}** → Aşırı alım bölgesine girdi. Dikkatli olun, geri çekilme gelebilir.")
                     elif rsi_val > 55:
-                        st.info(f"📊 **RSI = {rsi_val:.1f}** → Normal-pozitif bölge. Alıcılar biraz baskın.")
+                        st.info(f"**RSI = {rsi_val:.1f}** → Normal-pozitif bölge. Alıcılar biraz baskın.")
                     elif rsi_val > 45:
-                        st.info(f"⚖️ **RSI = {rsi_val:.1f}** → Nötr bölge. Ne alıcı ne satıcı baskın.")
+                        st.info(f"**RSI = {rsi_val:.1f}** → Nötr bölge. Ne alıcı ne satıcı baskın.")
                     elif rsi_val > 30:
-                        st.info(f"📊 **RSI = {rsi_val:.1f}** → Normal-negatif bölge. Satıcılar biraz baskın.")
+                        st.info(f"**RSI = {rsi_val:.1f}** → Normal-negatif bölge. Satıcılar biraz baskın.")
                     elif rsi_val > 20:
-                        st.success(f"💡 **RSI = {rsi_val:.1f}** → Aşırı satım bölgesi! Hisse ucuzlamış, dönüş fırsatı olabilir.")
+                        st.success(f"**RSI = {rsi_val:.1f}** → Aşırı satım bölgesi! Hisse ucuzlamış, dönüş fırsatı olabilir.")
                     else:
-                        st.success(f"🟢 **RSI = {rsi_val:.1f}** → Çok aşırı satım! Hisse çok ucuzlamış, güçlü toparlanma gelebilir.")
+                        st.success(f"**RSI = {rsi_val:.1f}** → Çok aşırı satım! Hisse çok ucuzlamış, güçlü toparlanma gelebilir.")
                     
                     # MACD detaylı yorum (değerlerle)
                     macd_hist_pct = abs(macd_hist / current_price * 100) if current_price > 0 else 0
                     if macd_hist > 0 and macd_hist_pct > 0.5:
-                        st.success(f"📈 **MACD ({macd_val:.4f}) > Sinyal ({macd_signal:.4f})** → Fark: +{macd_hist:.4f}  \n"
+                        st.success(f"**MACD ({macd_val:.4f}) > Sinyal ({macd_signal:.4f})** → Fark: +{macd_hist:.4f}  \n"
                                    f"**Güçlü yukarı momentum.** Alım baskısı belirgin.")
                     elif macd_hist > 0:
-                        st.info(f"📈 **MACD ({macd_val:.4f}) > Sinyal ({macd_signal:.4f})** → Fark: +{macd_hist:.4f}  \n"
+                        st.info(f"**MACD ({macd_val:.4f}) > Sinyal ({macd_signal:.4f})** → Fark: +{macd_hist:.4f}  \n"
                                 f"**Hafif yukarı momentum.** Alım sinyali zayıf, teyit bekleyin.")
                     elif macd_hist < 0 and macd_hist_pct > 0.5:
-                        st.error(f"📉 **MACD ({macd_val:.4f}) < Sinyal ({macd_signal:.4f})** → Fark: {macd_hist:.4f}  \n"
+                        st.error(f"**MACD ({macd_val:.4f}) < Sinyal ({macd_signal:.4f})** → Fark: {macd_hist:.4f}  \n"
                                  f"**Güçlü aşağı momentum.** Satış baskısı belirgin.")
                     else:
-                        st.warning(f"📉 **MACD ({macd_val:.4f}) ≈ Sinyal ({macd_signal:.4f})** → Fark: {macd_hist:.4f}  \n"
+                        st.warning(f"**MACD ({macd_val:.4f}) < Sinyal ({macd_signal:.4f})** → Fark: {macd_hist:.4f}  \n"
                                    f"**Hafif aşağı momentum.** Satış sinyali zayıf, yön değişebilir.")
                     
                     # Fiyat vs SMA pozisyonu
                     if current_price > sma20 and current_price > sma50:
-                        st.success(f"📍 Fiyat ({current_price:.2f}) **hem SMA20 ({sma20:.2f}) hem SMA50 ({sma50:.2f}) üstünde** → Yükseliş trendi.")
+                        st.success(f"Fiyat ({current_price:.2f}) **hem SMA20 ({sma20:.2f}) hem SMA50 ({sma50:.2f}) üstünde** → Yükseliş trendi.")
                     elif current_price > sma20 and current_price < sma50:
-                        st.warning(f"📍 Fiyat ({current_price:.2f}) **SMA20 ({sma20:.2f}) üstünde ama SMA50 ({sma50:.2f}) altında** → Kısa vadeli toparlanma, uzun vadeli trend hâlâ aşağı.")
+                        st.warning(f"Fiyat ({current_price:.2f}) **SMA20 ({sma20:.2f}) üstünde ama SMA50 ({sma50:.2f}) altında** → Kısa vadeli toparlanma, uzun vadeli trend hâlâ aşağı.")
                     elif current_price < sma20 and current_price > sma50:
-                        st.warning(f"📍 Fiyat ({current_price:.2f}) **SMA20 ({sma20:.2f}) altında ama SMA50 ({sma50:.2f}) üstünde** → Kısa vadeli zayıflama, uzun vadeli trend hâlâ yukarı.")
+                        st.warning(f"Fiyat ({current_price:.2f}) **SMA20 ({sma20:.2f}) altında ama SMA50 ({sma50:.2f}) üstünde** → Kısa vadeli zayıflama, uzun vadeli trend hâlâ yukarı.")
                     else:
-                        st.error(f"📍 Fiyat ({current_price:.2f}) **hem SMA20 ({sma20:.2f}) hem SMA50 ({sma50:.2f}) altında** → Düşüş trendi.")
+                        st.error(f"Fiyat ({current_price:.2f}) **hem SMA20 ({sma20:.2f}) hem SMA50 ({sma50:.2f}) altında** → Düşüş trendi.")
 
                     # ASO (Average Sentiment Oscillator) Göstergesi
-                    if 'ASO_Bulls' in df.columns and 'ASO_Bears' in df.columns:
+                    if 'ASO_Bulls' in df.columns and 'ASO_Bears' in df.columns and 'ASO_Diff' in df.columns and 'ASO_Cross' in df.columns:
                         st.markdown("---")
-                        st.markdown("##### 🔮 ASO (Average Sentiment Oscillator)")
+                        st.markdown("##### ASO (Average Sentiment Oscillator)")
                         aso_bulls_val = df['ASO_Bulls'].iloc[-1]
                         aso_bears_val = df['ASO_Bears'].iloc[-1]
                         aso_diff_val  = df['ASO_Diff'].iloc[-1]
                         aso_cross_val = df['ASO_Cross'].iloc[-1]
 
                         col_aso1, col_aso2 = st.columns(2)
-                        col_aso1.metric("🐂 ASO Boğa Gücü", f"{aso_bulls_val:.1f}")
-                        col_aso2.metric("🐻 ASO Ayı Gücü", f"{aso_bears_val:.1f}")
+                        col_aso1.metric("ASO Boğa Gücü", f"{aso_bulls_val:.1f}")
+                        col_aso2.metric("ASO Ayı Gücü", f"{aso_bears_val:.1f}")
 
                         if aso_cross_val == 1:
-                            st.success(f"🔔 **BULLISH CROSS!** Boğa gücü ({aso_bulls_val:.1f}) ayı gücünü ({aso_bears_val:.1f}) yukarı kesti → ALIŞ sinyali.")
+                            st.success(f"**BULLISH CROSS!** Boğa gücü ({aso_bulls_val:.1f}) ayı gücünü ({aso_bears_val:.1f}) yukarı kesti → ALIŞ sinyali.")
                         elif aso_cross_val == -1:
-                            st.error(f"🔔 **BEARISH CROSS!** Ayı gücü ({aso_bears_val:.1f}) boğa gücünü ({aso_bulls_val:.1f}) yukarı kesti → SATIŞ sinyali.")
+                            st.error(f"**BEARISH CROSS!** Ayı gücü ({aso_bears_val:.1f}) boğa gücünü ({aso_bulls_val:.1f}) yukarı kesti → SATIŞ sinyali.")
                         elif aso_diff_val > 5:
-                            st.success(f"📈 **Boğalar baskın** (Fark: +{aso_diff_val:.1f}). Alıcı sentimenti güçlü.")
+                            st.success(f"**Boğalar baskın** (Fark: +{aso_diff_val:.1f}). Alıcı sentimenti güçlü.")
                         elif aso_diff_val > 0:
-                            st.info(f"📊 **Hafif boğa baskısı** (Fark: +{aso_diff_val:.1f}). Alıcılar biraz önde.")
+                            st.info(f"**Hafif boğa baskısı** (Fark: +{aso_diff_val:.1f}). Alıcılar biraz önde.")
                         elif aso_diff_val > -5:
-                            st.warning(f"📊 **Hafif ayı baskısı** (Fark: {aso_diff_val:.1f}). Satıcılar biraz önde.")
+                            st.warning(f"**Hafif ayı baskısı** (Fark: {aso_diff_val:.1f}). Satıcılar biraz önde.")
                         else:
-                            st.error(f"📉 **Ayılar baskın** (Fark: {aso_diff_val:.1f}). Satıcı sentimenti güçlü.")
+                            st.error(f"**Ayılar baskın** (Fark: {aso_diff_val:.1f}). Satıcı sentimenti güçlü.")
 
                         st.caption(
-                            "📖 ASO, mum-içi (intrabar) ve dönemsel (group) alıcı/satıcı baskısını birleştirerek "
+                            "ASO, mum-içi (intrabar) ve dönemsel (group) alıcı/satıcı baskısını birleştirerek "
                             "piyasa duyarlılığını ölçer. Bulls > Bears → boğa hakimiyeti, tersi → ayı hakimiyeti."
                         )
 
                 # ── ASO Osilatör Grafiği (Fiyat grafiği altına) ──────────────
-                if 'ASO_Bulls' in df.columns and 'ASO_Bears' in df.columns:
+                if 'ASO_Bulls' in df.columns and 'ASO_Bears' in df.columns and 'ASO_Diff' in df.columns and 'ASO_Cross' in df.columns:
                     st.divider()
-                    st.subheader("🔮 ASO Osilatör Grafiği")
+                    st.subheader("ASO Osilatör Grafiği")
 
                     aso_chart_df = df[['ASO_Bulls', 'ASO_Bears', 'ASO_Diff']].dropna().iloc[-120:]
 
                     fig_aso = go.Figure()
                     fig_aso.add_trace(go.Scatter(
                         x=aso_chart_df.index, y=aso_chart_df['ASO_Bulls'],
-                        name='🐂 Boğa Gücü', line=dict(color='#26a69a', width=2)
+                        name='Boğa Gücü', line=dict(color='#26a69a', width=2)
                     ))
                     fig_aso.add_trace(go.Scatter(
                         x=aso_chart_df.index, y=aso_chart_df['ASO_Bears'],
-                        name='🐻 Ayı Gücü', line=dict(color='#ef5350', width=2)
+                        name='Ayı Gücü', line=dict(color='#ef5350', width=2)
                     ))
                     fig_aso.add_trace(go.Bar(
                         x=aso_chart_df.index, y=aso_chart_df['ASO_Diff'],
@@ -328,22 +546,22 @@ if mode == "Bireysel Hisse Analizi":
                         legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
                         barmode='overlay'
                     )
-                    st.plotly_chart(fig_aso, use_container_width=True)
+                    show_fig(fig_aso)
                     st.caption("Yeşil çizgi boğa gücü, kırmızı çizgi ayı gücü. Kesişim noktaları AL/SAT sinyallerini temsil eder.")
 
             with tab2:
-                st.subheader(f"📰 FinBERT Kurumsal Duygu Analizi (NLP)")
+                st.subheader(f"FinBERT Kurumsal Duygu Analizi (NLP)")
                 st.markdown("Hugging Face **ProsusAI/finbert** dil modeli, şirketin son güncel İngilizce haber başlıklarını okuyarak, insanların haberleri nasıl yorumlayacağını matematiksel olarak çıkarır.")
 
                 # ── Lazy-load guard: FinBERT yalnızca buton ile aktifleşir ──
                 _finbert_key = f'finbert_{final_ticker}'
                 if _finbert_key not in st.session_state:
-                    if st.button("📰 FinBERT Analizi Başlat", type="primary", key="btn_finbert_load"):
-                        with st.spinner("Hugging Face modeline bağlanılıyor ve haberler yorumlanıyor..."):
+                    if st.button("FinBERT Analizi Başlat", type="primary", key="btn_finbert_load"):
+                        with st.spinner("Hugging Face modeline bağlanılıyor ve haberler yorumlanıyor…"):
                             sentiment_score, news = get_finbert_sentiment(final_ticker)
                         st.session_state[_finbert_key] = {'score': sentiment_score, 'news': news}
                     else:
-                        st.info("💡 FinBERT haber analizi ağır bir işlemdir. Başlatmak için yukarıdaki butona tıklayın.")
+                        st.info("FinBERT haber analizi ağır bir işlemdir. Başlatmak için yukarıdaki butona tıklayın.")
 
                 if _finbert_key in st.session_state:
                     sentiment_score = st.session_state[_finbert_key]['score']
@@ -361,7 +579,7 @@ if mode == "Bireysel Hisse Analizi":
                     if news:
                         st.write("### Okunan Haberlerin Detayları:")
                         for idx, article in enumerate(news[:15]):
-                            source_badge = f"📍 **Kaynak:** {article.get('source', 'Bilinmiyor')}"
+                            source_badge = f"**Kaynak:** {article.get('source', 'Bilinmiyor')}"
                             with st.expander(f"{idx+1}. {article['title']}"):
                                 color = "green" if article['label'] == 'positive' else "red" if article['label'] == 'negative' else "gray"
                                 st.markdown(f"**Yapay Zeka Yorumu:** :{color}[**{article['label'].upper()}**] (Etki Gücü Puanı: {abs(article['polarity']):.2f})")
@@ -371,161 +589,16 @@ if mode == "Bireysel Hisse Analizi":
                         st.info("İlgili şirket (veya filtre) için güncel haber veritabanlarında İngilizce şirket haberi bulunamadı.")
                     
                 st.divider()
-                st.subheader("🕵️‍♂️ Çoklu Yapay Zeka Ajanları (Multi-Agent Analizi)")
-                st.markdown("TradingAgents (LangGraph) ve AI Hedge Fund (Persona tabanlı) ile hisseyi sanal bir şirkete analiz ettirebilirsiniz.")
-                
-                col_ai1, col_ai2 = st.columns(2)
-                with col_ai1:
-                    if st.button("👥 TradingAgents Şirketini Başlat", use_container_width=True):
-                        with st.spinner("Analistler, Trader ve Risk Yöneticisi tartışıyor..."):
-                            ta_res = run_trading_agents(final_ticker)
-                        st.info("TradingAgents Kararı / Logu:")
-                        st.text_area("TA Çıktısı", ta_res, height=300)
-                        
-                with col_ai2:
-                    if st.button("🏦 AI Hedge Fund (Ünlü Yatırımcılar) Başlat", use_container_width=True):
-                        with st.spinner("Warren Buffett, Cathie Wood ve Michael Burry analiz ediyor..."):
-                            hf_res = run_ai_hedge_fund(final_ticker)
-                        st.info("AI Hedge Fund Konsensüsü:")
-                        st.text_area("HF Çıktısı", hf_res, height=300)
-                        
-                st.markdown("---")
-                if st.button("🥊 Ajan Tartışması (Multi-Agent Debate) Başlat", use_container_width=True):
-                    with st.spinner(f"{final_ticker} için gerçek veriler çekiliyor ve yapay zekalar tartışıyor... (1-2 dakika sürebilir)"):
-                        from ai_integrations import run_debate_analysis
-                        debate_res = run_debate_analysis(final_ticker)
-                        
-                        if "error" in debate_res:
-                            st.error(f"Hata: {debate_res['error']}")
-                        else:
-                            # ── Chat Tabanlı Transcript Görselleştirmesi ─────────
-                            st.markdown("#### 💬 Ajan Tartışması Kaydı")
-                            
-                            # Ajan avatar ve renk eşlemeleri
-                            AGENT_PROFILES = {
-                                "warren_buffett": {"name": "Warren Buffett", "avatar": "🧓", "style": "value"},
-                                "buffett": {"name": "Warren Buffett", "avatar": "🧓", "style": "value"},
-                                "cathie_wood": {"name": "Cathie Wood", "avatar": "🚀", "style": "growth"},
-                                "wood": {"name": "Cathie Wood", "avatar": "🚀", "style": "growth"},
-                                "michael_burry": {"name": "Michael Burry", "avatar": "🐻", "style": "contrarian"},
-                                "burry": {"name": "Michael Burry", "avatar": "🐻", "style": "contrarian"},
-                                "risk_manager": {"name": "Risk Yöneticisi", "avatar": "🛡️", "style": "risk"},
-                                "moderator": {"name": "Moderatör", "avatar": "⚖️", "style": "moderator"},
-                                "debate_verdict": {"name": "Jüri Kararı", "avatar": "🏛️", "style": "verdict"},
-                            }
-                            
-                            transcript = debate_res.get('transcript', '')
-                            if isinstance(transcript, list):
-                                # Convert list of round dictionaries to string format expected by app.py
-                                formatted_transcript = []
-                                for entry in transcript:
-                                    round_num = entry.get("round", 1)
-                                    
-                                    # Format Agent A
-                                    agent_a = entry.get("agent_a", "")
-                                    agent_a_name = agent_a.replace("_agent", "").replace("_", " ").title()
-                                    agent_a_rev = entry.get("agent_a_revised", {})
-                                    sig_a = agent_a_rev.get("signal", "neutral").upper()
-                                    conf_a = agent_a_rev.get("confidence", 50)
-                                    reason_a = agent_a_rev.get("reasoning", "")
-                                    
-                                    formatted_transcript.append(f"{agent_a_name}: [Round {round_num}] Signal: {sig_a} (Confidence: {conf_a}%)")
-                                    formatted_transcript.append(reason_a)
-                                    formatted_transcript.append("")
-                                    
-                                    # Format Agent B
-                                    agent_b = entry.get("agent_b", "")
-                                    agent_b_name = agent_b.replace("_agent", "").replace("_", " ").title()
-                                    agent_b_rev = entry.get("agent_b_revised", {})
-                                    sig_b = agent_b_rev.get("signal", "neutral").upper()
-                                    conf_b = agent_b_rev.get("confidence", 50)
-                                    reason_b = agent_b_rev.get("reasoning", "")
-                                    
-                                    formatted_transcript.append(f"{agent_b_name}: [Round {round_num}] Signal: {sig_b} (Confidence: {conf_b}%)")
-                                    formatted_transcript.append(reason_b)
-                                    formatted_transcript.append("")
-                                
-                                # Add the Consensus Summary
-                                consensus_summary = debate_res.get("consensus_summary", "")
-                                if consensus_summary:
-                                    formatted_transcript.append(f"Jüri Kararı: {consensus_summary}")
-                                
-                                transcript = "\n".join(formatted_transcript)
-                            
-                            if transcript:
-                                lines = transcript.strip().split('\n')
-                                current_agent = None
-                                current_text = []
-                                
-                                def _render_chat_bubble(agent_key, text):
-                                    """Tek bir ajan mesajını chat baloncuğu olarak render eder."""
-                                    profile = None
-                                    for key, prof in AGENT_PROFILES.items():
-                                        if key in agent_key.lower():
-                                             profile = prof
-                                             break
-                                    if not profile:
-                                        profile = {"name": agent_key.replace("_", " ").title(), "avatar": "🤖", "style": "default"}
-                                    
-                                    with st.chat_message(name=profile["name"], avatar=profile["avatar"]):
-                                        st.markdown(f"**{profile['name']}**\n\n{text}")
-                                
-                                for line in lines:
-                                    line = line.strip()
-                                    if not line:
-                                        continue
-                                    
-                                    # "Agent Name:" veya "Agent Name Agent:" formatını yakala
-                                    agent_match = None
-                                    for key in AGENT_PROFILES:
-                                        patterns = [f"{AGENT_PROFILES[key]['name']} Agent:", f"{AGENT_PROFILES[key]['name']}:", f"{key}:"]
-                                        for pat in patterns:
-                                            if line.lower().startswith(pat.lower()):
-                                                agent_match = key
-                                                line = line[len(pat):].strip()
-                                                break
-                                        if agent_match:
-                                            break
-                                    
-                                    if agent_match:
-                                        # Önceki ajanın birikmiş metnini render et
-                                        if current_agent and current_text:
-                                            _render_chat_bubble(current_agent, '\n\n'.join(current_text))
-                                        current_agent = agent_match
-                                        current_text = [line] if line else []
-                                    else:
-                                        # Devam satırı — mevcut ajana ekle
-                                        if current_agent:
-                                            current_text.append(line)
-                                        else:
-                                            # Ajan tanınmadıysa genel mesaj olarak göster
-                                            with st.chat_message(name="Sistem", avatar="📋"):
-                                                st.markdown(line)
-                                
-                                # Son ajanın metnini render et
-                                if current_agent and current_text:
-                                     _render_chat_bubble(current_agent, '\n\n'.join(current_text))
-                            else:
-                                st.info("Tartışma kaydı oluşturulamadı.")
+                st.subheader("TradingAgents Çoklu Ajan Analizi")
+                st.markdown("TradingAgents (LangGraph) analist, trader ve risk yöneticisi ajanlarıyla hisseyi değerlendirir. "
+                            ".env dosyasında tanımlı bir LLM (LLM_PROVIDER / API anahtarı) gerektirir.")
+                if st.button("TradingAgents Şirketini Başlat", width="stretch", key="btn_trading_agents"):
+                    with st.spinner("Analistler, trader ve risk yöneticisi tartışıyor… (1-3 dakika)"):
+                        ta_res = run_trading_agents(final_ticker)
+                    st.text_area("TradingAgents Kararı / Logu", ta_res, height=300)
 
-                            # ── Konsensüs Verdict Badge (Konuşmanın Altına Yerleştirildi) ──
-                            final_sig = debate_res.get('final_signal', 'Bilinmiyor').upper()
-                            final_conf = debate_res.get('final_confidence', 0)
-                            sig_emoji = "🟢" if final_sig in ("BUY", "BULLISH") else "🔴" if final_sig in ("SELL", "BEARISH") else "🟡"
-                            sig_color = "green" if final_sig in ("BUY", "BULLISH") else "red" if final_sig in ("SELL", "BEARISH") else "orange"
-                            
-                            st.markdown(f"""
-                            <div style="background: linear-gradient(135deg, #1a1a2e, #16213e); border-left: 4px solid {sig_color}; 
-                                        padding: 16px; border-radius: 8px; margin-top: 16px;">
-                                <h3 style="margin:0; color: {sig_color};">{sig_emoji} Ortak Karar: {final_sig}</h3>
-                                <p style="margin: 8px 0 0 0; color: #ccc;">Güven Seviyesi: <strong>%{final_conf}</strong></p>
-                                <p style="margin: 4px 0 0 0; color: #aaa; font-size: 0.9em;">{debate_res.get('consensus_summary', '')}</p>
-                            </div>
-                            """, unsafe_allow_html=True)
-                        
-                        
             with tab3:
-                st.subheader("⚡ Gerçek Zamanlı Finansal Veriler (MCP)")
+                st.subheader("Gerçek Zamanlı Finansal Veriler (MCP)")
                 st.markdown("Financial Datasets MCP sunucusu üzerinden kurumsal düzeyde gerçek zamanlı veriler.")
                 
                 import json
@@ -544,8 +617,8 @@ if mode == "Bireysel Hisse Analizi":
                         return f"{v:.2f}"
                     except: return str(val)
 
-                if st.button("🔄 Verileri Güncelle (MCP)", key="btn_mcp_refresh"):
-                    with st.spinner("Finansal veriler sunucudan çekiliyor..."):
+                if st.button("Verileri Güncelle (MCP)", key="btn_mcp_refresh"):
+                    with st.spinner("Finansal veriler sunucudan çekiliyor…"):
                         from ai_integrations import get_real_time_summary
                         mcp_data = get_real_time_summary(final_ticker)
                         st.session_state[f'mcp_data_{final_ticker}'] = mcp_data
@@ -558,17 +631,17 @@ if mode == "Bireysel Hisse Analizi":
                     
                     # 1. PRICE SECTION
                     if price_data:
-                        st.markdown("#### 💰 Anlık Piyasa Fiyatı")
+                        st.markdown("#### Anlık Piyasa Fiyatı")
                         p_col1, p_col2, p_col3, p_col4 = st.columns(4)
-                        p_col1.metric("Fiyat", f"${price_data.get('price', 0):.2f}")
-                        p_col2.metric("Günlük Değişim ($)", f"{price_data.get('day_change', 0):+.2f}")
-                        p_col3.metric("Günlük Değişim (%)", f"%{price_data.get('day_change_percent', 0):+.2f}")
+                        p_col1.metric("Fiyat", fmt_num(price_data.get('price'), "${:.2f}"))
+                        p_col2.metric("Günlük Değişim ($)", fmt_num(price_data.get('day_change'), "{:+.2f}"))
+                        p_col3.metric("Günlük Değişim (%)", fmt_num(price_data.get('day_change_percent'), "%{:+.2f}"))
                         p_col4.metric("Hacim", format_m(price_data.get('volume', 0)))
                     
                     st.divider()
                     
                     # 2. METRICS SECTION
-                    m_tab1, m_tab2, m_tab3 = st.tabs(["📊 Değerleme", "📈 Büyüme & Karlılık", "🛡️ Sağlamlık"])
+                    m_tab1, m_tab2, m_tab3 = st.tabs(["Değerleme", "Büyüme & Karlılık", "Sağlamlık"])
                     
                     with m_tab1:
                         col_m1, col_m2 = st.columns(2)
@@ -584,11 +657,11 @@ if mode == "Bireysel Hisse Analizi":
                     with m_tab2:
                         col_g1, col_g2 = st.columns(2)
                         with col_g1:
-                            st.write("**Revenue Growth:**", f"%{metrics_data.get('revenue_growth', 0)*100:.2f}")
-                            st.write("**Gross Margin:**", f"%{metrics_data.get('gross_margin', 0)*100:.2f}")
+                            st.write("**Revenue Growth:**", fmt_pct(metrics_data.get('revenue_growth')))
+                            st.write("**Gross Margin:**", fmt_pct(metrics_data.get('gross_margin')))
                         with col_g2:
-                            st.write("**Net Margin:**", f"%{metrics_data.get('net_margin', 0)*100:.2f}")
-                            st.write("**Return on Equity (ROE):**", f"%{metrics_data.get('return_on_equity', 0)*100:.2f}")
+                            st.write("**Net Margin:**", fmt_pct(metrics_data.get('net_margin')))
+                            st.write("**Return on Equity (ROE):**", fmt_pct(metrics_data.get('return_on_equity')))
 
                     with m_tab3:
                         col_s1, col_s2 = st.columns(2)
@@ -596,14 +669,14 @@ if mode == "Bireysel Hisse Analizi":
                             st.write("**Current Ratio:**", f"{metrics_data.get('current_ratio', 'N/A')}")
                             st.write("**Debt to Equity:**", f"{metrics_data.get('debt_to_equity_ratio', 'N/A')}")
                         with col_s2:
-                            st.write("**Dividend Yield:**", f"%{metrics_data.get('dividend_yield', 0)*100:.2f}")
-                            st.write("**Payout Ratio:**", f"%{metrics_data.get('payout_ratio', 0)*100:.2f}")
+                            st.write("**Dividend Yield:**", fmt_pct(metrics_data.get('dividend_yield')))
+                            st.write("**Payout Ratio:**", fmt_pct(metrics_data.get('payout_ratio')))
 
                     st.divider()
                     
                     # 3. ESTIMATES SECTION
                     if estimates_data:
-                        st.markdown("#### 📈 Analist Beklentileri (Consensus)")
+                        st.markdown("#### Analist Beklentileri (Consensus)")
                         est_df = pd.DataFrame(estimates_data)
                         if not est_df.empty:
                             # Sütun isimlerini güzelleştir
@@ -617,13 +690,13 @@ if mode == "Bireysel Hisse Analizi":
                             # Geliri formatla
                             if 'Beklenen Gelir' in est_df.columns:
                                 est_df['Beklenen Gelir'] = est_df['Beklenen Gelir'].apply(format_m)
-                            st.dataframe(est_df, use_container_width=True, hide_index=True)
+                            st.dataframe(est_df, width="stretch", hide_index=True)
                     
                     st.divider()
                     
                     # 4. INSIDER TRADES
-                    if st.button("📑 Son Insider İşlemlerini Getir", key="btn_insider"):
-                        with st.spinner("Insider işlemleri taranıyor..."):
+                    if st.button("Son Insider İşlemlerini Getir", key="btn_insider"):
+                        with st.spinner("Insider işlemleri taranıyor…"):
                             from ai_integrations import run_financial_mcp_query
                             insider_raw = run_financial_mcp_query("get_insider_trades", {"ticker": final_ticker})
                             insider_data = safe_json_parse(insider_raw.get("result", "[]"))
@@ -631,14 +704,14 @@ if mode == "Bireysel Hisse Analizi":
                             if insider_data and isinstance(insider_data, list):
                                 st.write("### Insider İşlemleri:")
                                 i_df = pd.DataFrame(insider_data)
-                                st.dataframe(i_df, use_container_width=True, hide_index=True)
+                                st.dataframe(i_df, width="stretch", hide_index=True)
                             else:
                                 st.info("Insider işlemi bulunamadı veya veri formatı uyumsuz.")
                 else:
                     st.info("Verileri görüntülemek için yukarıdaki butona tıklayın.")
 
             with tab4:
-                st.subheader("🧪 Profesyonel Backtesting Motoru")
+                st.subheader("Profesyonel Backtesting Motoru")
                 st.markdown("6 farklı profesyonel strateji ile geriye dönük test. Komisyon ve kayma (slippage) dahil gerçekçi simülasyon.")
                 
                 try:
@@ -648,17 +721,17 @@ if mode == "Bireysel Hisse Analizi":
                     )
                     
                     # 1. Market Regime Analysis
-                    with st.spinner("Piyasa Rejimi (Trend/Yatay) hesaplanıyor..."):
-                        regime_data = detect_market_regime(final_ticker)
+                    with st.spinner("Piyasa Rejimi (Trend/Yatay) hesaplanıyor…"):
+                        regime_data = cached_market_regime(final_ticker)
                     
                     if "error" not in regime_data:
-                        st.info(f"📊 **Piyasa Analizi (ADX):** Şuan **{regime_data['regime']}** hakim. {regime_data['description']}")
-                        st.success(f"💡 **Tavsiye Edilen Stratejiler:** {regime_data['suggested_strategies']}")
+                        st.info(f"**Piyasa Analizi (ADX):** Şuan **{regime_data['regime']}** hakim. {regime_data['description']}")
+                        st.success(f"**Tavsiye Edilen Stratejiler:** {regime_data['suggested_strategies']}")
                     
                     st.divider()
                     
                     # 2. Test Ayarları (Komisyon / Slipaj)
-                    st.markdown("#### ⚙️ Gerçekçi Test Ayarları")
+                    st.markdown("#### Gerçekçi Test Ayarları")
                     set_col1, set_col2 = st.columns(2)
                     with set_col1:
                         user_comm = st.number_input("İşlem Komisyonu (%)", min_value=0.0, max_value=2.0, value=0.1, step=0.05)
@@ -691,8 +764,8 @@ if mode == "Bireysel Hisse Analizi":
                     }
                     
                     if bt_mode == "6 Strateji Karşılaştır":
-                        if st.button("🚀 6 Stratejiyi Karşılaştır", type="primary", key="btn_compare"):
-                            with st.spinner(f"{final_ticker} için stratejiler test ediliyor..."):
+                        if st.button("6 Stratejiyi Karşılaştır", type="primary", key="btn_compare"):
+                            with st.spinner(f"{final_ticker} için stratejiler test ediliyor…"):
                                 cmp = get_cached_comparison(final_ticker, period=bt_period, comm=user_comm, slip=user_slip)
                             st.session_state['bt_compare_result'] = cmp
                             st.session_state['bt_compare_ticker'] = final_ticker
@@ -703,12 +776,11 @@ if mode == "Bireysel Hisse Analizi":
                             if 'error' in cmp:
                                 st.error(cmp['error'])
                             else:
-                                st.success(f"📊 {cmp['candles_analyzed']} mum analiz edildi ({cmp['date_from']} → {cmp['date_to']})")
+                                st.success(f"{cmp['candles_analyzed']} mum analiz edildi ({cmp['date_from']} → {cmp['date_to']})")
                                 
                                 # Sonuç tablosu
                                 for s in cmp['ranking']:
-                                    emoji = "🥇" if s['rank'] == 1 else "🥈" if s['rank'] == 2 else "🥉" if s['rank'] == 3 else "  "
-                                    with st.expander(f"{emoji} #{s['rank']} {strategy_names.get(s['strategy'], s['strategy_label'])} — Getiri: %{s['total_return_pct']}", expanded=(s['rank'] <= 3)):
+                                    with st.expander(f"#{s['rank']} {strategy_names.get(s['strategy'], s['strategy_label'])} — Getiri: %{s['total_return_pct']}", expanded=(s['rank'] <= 3)):
                                         m1, m2, m3, m4 = st.columns(4)
                                         m1.metric("Toplam Getiri", f"%{s['total_return_pct']}")
                                         m2.metric("Sharpe Oranı", f"{s['sharpe_ratio']}")
@@ -721,19 +793,19 @@ if mode == "Bireysel Hisse Analizi":
                                         m7.metric("Sortino Oranı", f"{s.get('sortino_ratio', 0)}")
                                 
                                 st.divider()
-                                st.metric("📈 Buy & Hold (Al ve Tut) Getirisi", f"%{cmp['buy_and_hold_return_pct']}")
+                                st.metric("Buy & Hold (Al ve Tut) Getirisi", f"%{cmp['buy_and_hold_return_pct']}")
                                 st.caption("Buy & Hold = Hiçbir strateji kullanmadan başta alıp sona kadar tutmak.")
                                 
                                 if cmp['ranking'][0]['total_return_pct'] > cmp['buy_and_hold_return_pct']:
-                                    st.success(f"🏆 En iyi strateji ({strategy_names.get(cmp['winner'], cmp['winner'])}) Buy & Hold'dan daha iyi performans gösterdi!")
+                                    st.success(f"En iyi strateji ({strategy_names.get(cmp['winner'], cmp['winner'])}) Buy & Hold'dan daha iyi performans gösterdi!")
                                 else:
-                                    st.info("📊 Hiçbir strateji basit Buy & Hold'u geçemedi. Bazen en iyi strateji hiçbir şey yapmamaktır.")
+                                    st.info("Hiçbir strateji basit Buy & Hold'u geçemedi. Bazen en iyi strateji hiçbir şey yapmamaktır.")
                     
                     elif bt_mode == "Tek Strateji":
                         selected_strategy = st.selectbox("Strateji Seç", list(strategy_names.keys()), format_func=lambda x: strategy_names[x], key="bt_strategy_select")
                         
-                        if st.button("🧪 Backtest Çalıştır", type="primary", key="btn_single_bt"):
-                            with st.spinner(f"{final_ticker} için {strategy_names[selected_strategy]} test ediliyor..."):
+                        if st.button("Backtest Çalıştır", type="primary", key="btn_single_bt"):
+                            with st.spinner(f"{final_ticker} için {strategy_names[selected_strategy]} test ediliyor…"):
                                 result = get_cached_backtest(final_ticker, selected_strategy, period=bt_period, comm=user_comm, slip=user_slip)
                             st.session_state['bt_single_result'] = result
                             st.session_state['bt_single_ticker'] = final_ticker
@@ -744,11 +816,11 @@ if mode == "Bireysel Hisse Analizi":
                             if 'error' in result:
                                 st.error(result['error'])
                             else:
-                                st.success(f"📊 {result['candles_analyzed']} mum analiz edildi ({result['date_from']} → {result['date_to']})")
+                                st.success(f"{result['candles_analyzed']} mum analiz edildi ({result['date_from']} → {result['date_to']})")
                                 
                                 # Warnings & Confidence
                                 if result.get('min_trade_warning'):
-                                    st.warning(f"⚠️ {result['min_trade_warning']} - Bu strateji çok az işleme girmiş.")
+                                    st.warning(f"{result['min_trade_warning']} - Bu strateji çok az işleme girmiş.")
                                 
                                 conf = result.get('confidence_score_label', '')
                                 color = "green" if "Yeşil" in conf else "orange" if "Sarı" in conf else "red"
@@ -775,14 +847,14 @@ if mode == "Bireysel Hisse Analizi":
                                 
                                 vs_bnh = result['vs_buy_and_hold_pct']
                                 if vs_bnh > 0:
-                                    st.success(f"🏆 Bu strateji Buy & Hold'dan **%{vs_bnh}** daha iyi!")
+                                    st.success(f"Bu strateji Buy & Hold'dan **%{vs_bnh}** daha iyi!")
                                 elif vs_bnh < 0:
-                                    st.warning(f"📉 Bu strateji Buy & Hold'dan **%{abs(vs_bnh)}** daha kötü.")
+                                    st.warning(f"Bu strateji Buy & Hold'dan **%{abs(vs_bnh)}** daha kötü.")
                                     
                                 # Parametre Overfitting Kontrolü
-                                st.markdown("##### 🔍 Parametre Stabilite Analizi (Overfitting Kontrolü)")
+                                st.markdown("##### Parametre Stabilite Analizi (Overfitting Kontrolü)")
                                 if st.button("Overfit Kontrolü Yap", key="btn_overfit"):
-                                    with st.spinner("Varyasyon testleri koşturuluyor..."):
+                                    with st.spinner("Varyasyon testleri koşturuluyor…"):
                                         stb = check_parameter_stability(final_ticker, selected_strategy, period=bt_period, commission_pct=user_comm, slippage_pct=user_slip)
                                         if "error" in stb:
                                             st.error(stb["error"])
@@ -794,30 +866,30 @@ if mode == "Bireysel Hisse Analizi":
                                 # Equity Curve
                                 if 'equity_curve' in result and len(result['equity_curve']) > 1:
                                     st.markdown("---")
-                                    st.markdown("##### 📈 Portföy Değeri (Equity Curve)")
+                                    st.markdown("##### Portföy Değeri (Equity Curve)")
                                     eq_data = result['equity_curve']
                                     eq_df = pd.DataFrame(eq_data[1:])  # skip 'start'
                                     if not eq_df.empty:
                                         fig_eq = go.Figure()
-                                        fig_eq.add_trace(go.Scatter(x=eq_df['date'], y=eq_df['equity'], fill='tozeroy', fillcolor='rgba(38,166,154,0.15)', line=dict(color='#26a69a', width=2), name='Portföy'))
+                                        fig_eq.add_trace(go.Scatter(x=eq_df['date'], y=eq_df['equity'], line=dict(color='#26a69a', width=2), name='Portföy'))
                                         fig_eq.update_layout(height=300, template='plotly_dark', margin=dict(l=0,r=0,t=10,b=0), yaxis_title='Portföy ($)')
-                                        st.plotly_chart(fig_eq, use_container_width=True)
+                                        show_fig(fig_eq)
                                 
                                 # Trade Log
                                 if 'trade_log' in result and result['trade_log']:
-                                    st.markdown("##### 📋 İşlem Geçmişi")
+                                    st.markdown("##### İşlem Geçmişi")
                                     log_df = pd.DataFrame(result['trade_log'])
                                     display_cols = ['trade_no', 'entry_date', 'entry_price', 'exit_date', 'exit_price', 'holding_days', 'return_pct', 'capital_after']
                                     col_names = {'trade_no': '#', 'entry_date': 'Giriş', 'entry_price': 'Giriş Fiyatı', 'exit_date': 'Çıkış', 'exit_price': 'Çıkış Fiyatı', 'holding_days': 'Gün', 'return_pct': 'Getiri %', 'capital_after': 'Sermaye'}
-                                    st.dataframe(log_df[display_cols].rename(columns=col_names), use_container_width=True, hide_index=True)
+                                    st.dataframe(log_df[display_cols].rename(columns=col_names), width="stretch", hide_index=True)
 
                     elif bt_mode == "Sepet (Multi-Asset) Test":
                         st.markdown("Seçilen stratejinin farklı varlıklarda eşzamanlı olarak nasıl çalıştığını gösterir.")
                         selected_strategy = st.selectbox("Strateji Seç", list(strategy_names.keys()), format_func=lambda x: strategy_names[x], key="bt_strat_multi")
                         
-                        if st.button("🌐 Sinerji Testi Çalıştır", type="primary"):
+                        if st.button("Sinerji Testi Çalıştır", type="primary"):
                             default_basket = [final_ticker, "BTC-USD", "SPY", "GC=F"]
-                            with st.spinner("Tüm varlıklar için test ediliyor..."):
+                            with st.spinner("Tüm varlıklar için test ediliyor…"):
                                 mres = multi_asset_backtest(default_basket, selected_strategy, period=bt_period, commission_pct=user_comm, slippage_pct=user_slip)
                                 
                             if "error" in mres:
@@ -840,7 +912,7 @@ if mode == "Bireysel Hisse Analizi":
                 st.divider()
                 
                 # Risk Yönetimi (mevcut ATR bazlı)
-                st.subheader("🛡️ Risk Yönetimi (ATR Bazlı)")
+                st.subheader("Risk Yönetimi (ATR Bazlı)")
                 st.markdown("Piyasanın gerçek oynaklığına (ATR) dayalı stop-loss hedefleri:")
                 
                 current_atr = df['ATR'].iloc[-1]
@@ -848,29 +920,29 @@ if mode == "Bireysel Hisse Analizi":
                 
                 cc1, cc2 = st.columns(2)
                 with cc1:
-                    st.error("📉 ZARAR KES (STOP-LOSS)")
+                    st.error("ZARAR KES (STOP-LOSS)")
                     st.markdown(f"<h2>{sl:.2f}</h2>", unsafe_allow_html=True)
                     st.caption(f"Fiyat {sl:.2f} altına düşerse pozisyonu kapat.")
                     
                 with cc2:
-                    st.success("🎯 KAR AL (TAKE-PROFIT)")
+                    st.success("KAR AL (TAKE-PROFIT)")
                     st.markdown(f"<h2>{tp:.2f}</h2>", unsafe_allow_html=True)
                     st.caption(f"Fiyat {tp:.2f} seviyesine ulaşırsa karı realize et.")
 
             with tab5:
-                st.subheader("🌐 Sosyal Medya Radarı (Reddit / X Sentimental)")
+                st.subheader("Sosyal Medya Radarı (Reddit / X Sentimental)")
                 st.markdown("API sınırları sebebiyle **Simüle Edilmiş (Mock)** anlık duygu durum analizini ve **Troll/Bot Tespit** filtresini görüntülüyorsunuz. (Trend yönü ve anomali tespiti hisse formasyonundan güç alır).")
 
                 # ── Lazy-load guard: Sosyal analiz sadece butonla çalışır ──
                 _social_key = f'social_{final_ticker}'
                 if _social_key not in st.session_state:
-                    if st.button("🌐 Sosyal Medya Taramasını Başlat", type="primary", key="btn_social_load"):
-                        with st.spinner("Sosyal platformlar taranıyor..."):
+                    if st.button("Sosyal Medya Taramasını Başlat", type="primary", key="btn_social_load"):
+                        with st.spinner("Sosyal platformlar taranıyor…"):
                             from stock_analyzer import get_social_sentiment_mock
                             social_data = get_social_sentiment_mock(final_ticker, current_price, rsi_val)
                         st.session_state[_social_key] = social_data
                     else:
-                        st.info("💡 Sosyal medya verilerini yüklemek için butona tıklayın.")
+                        st.info("Sosyal medya verilerini yüklemek için butona tıklayın.")
 
                 if _social_key in st.session_state:
                     social_data = st.session_state[_social_key]
@@ -878,39 +950,39 @@ if mode == "Bireysel Hisse Analizi":
                     st.info(social_data["warning"])
                     
                     s_col1, s_col2, s_col3 = st.columns(3)
-                    s_col1.metric("🔥 Hype (İlgi) Skoru", f"{social_data['hype_score']} / 100")
-                    s_col2.metric("🤖 Veri Güvenilirliği (Troll Filtresi)", f"%{social_data['trust_score']}")
-                    s_col3.metric("📉 Sosyal Medya Trendi", social_data["trend"])
+                    s_col1.metric("Hype (İlgi) Skoru", f"{social_data['hype_score']} / 100")
+                    s_col2.metric("Veri Güvenilirliği (Troll Filtresi)", f"%{social_data['trust_score']}")
+                    s_col3.metric("Sosyal Medya Trendi", social_data["trend"])
                     
-                    st.markdown("#### 💬 Son Yorumlar (Canlı Akış Simülasyonu)")
+                    st.markdown("#### Son Yorumlar (Canlı Akış Simülasyonu)")
                     for post in social_data["posts"]:
                         with st.container():
                             p1, p2 = st.columns([1, 6])
                             with p1:
                                 if post["color"] == "green":
-                                    st.success("BULLISH 🟢")
+                                    st.success("BULLISH")
                                 elif post["color"] == "red":
-                                    st.error("BEARISH 🔴")
+                                    st.error("BEARISH")
                                 else:
-                                    st.warning("SCAM/TROLL ⚠️")
+                                    st.warning("SCAM/TROLL")
                             with p2:
                                 st.markdown(f"**@{post['user']}**: {post['body']}")
                                 st.caption("---")
 
             with tab6:
-                st.subheader("📐 Formasyon AI & Fibonacci Destekleri")
+                st.subheader("Formasyon AI & Fibonacci Destekleri")
                 st.markdown("Bilgisayarlı Görü (Computer Vision) mantığıyla tepe/dip Pivot noktaları bulunur ve formasyon riskleri tespit edilir.")
 
                 # ── Lazy-load guard: Formasyon/Fibonacci ───────────────────
                 _fib_key = f'fib_{final_ticker}'
                 if _fib_key not in st.session_state:
-                    if st.button("📐 Formasyon Analizi Başlat", type="primary", key="btn_fib_load"):
-                        with st.spinner("Geometrik formasyonlar çözümleniyor..."):
+                    if st.button("Formasyon Analizi Başlat", type="primary", key="btn_fib_load"):
+                        with st.spinner("Geometrik formasyonlar çözümleniyor…"):
                             from stock_analyzer import calculate_fibonacci_and_patterns
                             fib_levels, patterns = calculate_fibonacci_and_patterns(df)
                         st.session_state[_fib_key] = {'levels': fib_levels, 'patterns': patterns}
                     else:
-                        st.info("💡 Formasyon ve Fibonacci analizi için butona tıklayın.")
+                        st.info("Formasyon ve Fibonacci analizi için butona tıklayın.")
 
                 if _fib_key in st.session_state:
                     fib_levels = st.session_state[_fib_key]['levels']
@@ -918,55 +990,235 @@ if mode == "Bireysel Hisse Analizi":
 
                     col_p1, col_p2 = st.columns([2, 1])
                     with col_p1:
-                        st.markdown("#### 🚨 Formasyon Sinyalleri (SciPy ArgRelExtrema)")
+                        st.markdown("#### Formasyon Sinyalleri (SciPy ArgRelExtrema)")
                         for pat in patterns:
-                            if "⚠️" in pat or "🚨" in pat:
+                            if "Tepe" in pat:
                                 st.error(pat)
-                            elif "📈" in pat:
+                            elif "Dip" in pat:
                                 st.success(pat)
                             else:
                                 st.info(pat)
                                 
                     with col_p2:
-                        st.markdown("#### 📏 Fibonacci Seviyeleri")
+                        st.markdown("#### Fibonacci Seviyeleri")
                         for label, price in fib_levels.items():
                             if "Dip" in label or "Tepe" in label:
                                 st.markdown(f"**{label}:** {price:.2f}")
                             else:
                                 st.markdown(f"- {label}: {price:.2f}")
                             
-            with tab7:
-                st.subheader("📚 RAG (Belge Okuma) Yapay Zekası")
-                st.markdown("Piyasa raporlarını, bilanço PDF'lerini veya KAP bildirimlerini sizin için okur ve sorularınızı cevaplar.")
-                
-                st.info(f"💡 Şuan aktif hisse: **{final_ticker}**. RAG veritabanında bu hisseye ait güncel verilerin bulunabilmesi için aşağıdaki butonu kullanarak verileri güncelleyebilirsiniz.")
-                
-                if st.button(f"🔄 İnternetten Güncel Verileri Çek ve RAG'a Ekle ({final_ticker})", type="secondary", key="btn_rag_fetch"):
-                    with st.spinner(f"{final_ticker} için finansal tablolar ve haberler (Yahoo, KAP, Midas, TradingView, Investing) çekiliyor..."):
-                        from ai_integrations import fetch_and_prepare_rag_docs
-                        res_msg = fetch_and_prepare_rag_docs(final_ticker)
-                        st.success(res_msg)
-                
+            with tab8:
+                st.subheader(f"Efsanevi Yatırımcılar Kurulu & Münazara Odası ({final_ticker})")
+                st.markdown("Bu panel, **ai-hedge-fund**, **TradingAgents** ve **ai-berkshire** motorlarını kullanarak hisseyi çok boyutlu yatırımcı filtrelerinden ve karşıt tez münazarasından geçirir.")
+
+                stock_info = get_stock_info(final_ticker)
+                rsi_now = float(df['RSI'].iloc[-1]) if 'RSI' in df.columns else 50.0
+                ma50 = float(df['Close'].rolling(50).mean().iloc[-1]) if len(df) >= 50 else float(df['Close'].iloc[-1])
+                trend_now = "Yükseliş Trendi" if df['Close'].iloc[-1] > ma50 else "Düşüş Trendi"
+                tech_sum = {"rsi": rsi_now, "trend": trend_now}
+
+                # ── BÖLÜM 1: EFSANEVİ YATIRIMCILAR KURULU (ai-hedge-fund) ─────
+                st.markdown("### Efsanevi Yatırımcılar Konsensüsü")
+                leg_res = run_legendary_investors_analysis(final_ticker, stock_info, tech_sum)
+                if "no_data" in leg_res:
+                    st.info(leg_res["no_data"])
+                elif "error" in leg_res:
+                    st.error(leg_res["error"])
+                else:
+                    cons = leg_res.get("consensus", {})
+                    c_sig = cons.get("signal", "NÖTR")
+                    c_conf = cons.get("average_confidence", 50)
+                    b_votes = cons.get("bull_votes", 0)
+                    be_votes = cons.get("bear_votes", 0)
+
+                    c_color = "green" if "BOĞA" in c_sig or "AL" in c_sig else ("red" if "AYI" in c_sig or "SAT" in c_sig else "orange")
+                    st.markdown(
+                        f"""
+                        <div style="background-color: rgba(255,255,255,0.05); padding: 16px; border-radius: 10px; border-left: 6px solid {c_color}; margin-bottom: 20px;">
+                            <h3 style="margin:0; color:{c_color};">Kurul Konsensüsü: {c_sig}</h3>
+                            <p style="margin:5px 0 0 0; font-size:15px;">
+                                <b>Boğa Oyu:</b> {b_votes} &nbsp;|&nbsp; <b>Ayı Oyu:</b> {be_votes} &nbsp;|&nbsp; 
+                                <b>Ortalama Fon Güveni:</b> %{c_conf}
+                            </p>
+                        </div>
+                        """,
+                        unsafe_allow_html=True
+                    )
+
+                    inv_cols = st.columns(5)
+                    investors = leg_res.get("investors", {})
+                    for i, (name, data) in enumerate(investors.items()):
+                        with inv_cols[i % 5]:
+                            sig = data.get("signal", "NEUTRAL")
+                            badge = "AL (BULL)" if sig == "BULLISH" else ("SAT (BEAR)" if sig == "BEARISH" else "NÖTR")
+                            st.markdown(f"#### {name}")
+                            st.markdown(f"**Karar:** {badge}")
+                            st.progress(data.get("confidence", 50) / 100.0)
+                            st.caption(f"**Güven:** %{data.get('confidence', 50)}")
+                            with st.expander("Gerekçe"):
+                                st.write(f"**Odak:** {data.get('focus', '')}")
+                                st.write(data.get("summary", ""))
+
                 st.divider()
-                
-                rag_query = st.text_input("Belgelerle ilgili sorunuzu sorun (Örn: Şirketin brüt kar marjı nedir?):")
-                if st.button("Belgelerde Ara", type="primary", key="btn_rag"):
-                    if rag_query:
-                        with st.spinner("Dokümanlar taranıyor ve yapay zeka cevaplıyor..."):
-                            from ai_integrations import run_rag_query
-                            rag_cevap = run_rag_query(rag_query, ticker=final_ticker)
-                            st.success("🤖 Yapay Zeka Yanıtı:")
-                            st.write(rag_cevap)
+
+                # ── BÖLÜM 2: BOĞA VS AYI MÜNAZARA ODASI (TradingAgents) ────────
+                st.markdown("### Boğa vs. Ayı Münazara Odası (TradingAgents)")
+                st.markdown("Yapay zekalar tek yönlü önyargıyı önlemek için iki karşıt kutba ayrılır ve hisseyi münazara eder:")
+                debate_res = run_bull_bear_debate_analysis(final_ticker, df, stock_info)
+                if "error" in debate_res:
+                    st.error(debate_res["error"])
+                else:
+                    col_bull, col_bear = st.columns(2)
+                    bull_data = debate_res.get("bull_side", {})
+                    bear_data = debate_res.get("bear_side", {})
+                    referee = debate_res.get("referee_verdict", {})
+
+                    with col_bull:
+                        st.markdown(
+                            f"""
+                            <div style="background-color: rgba(46, 204, 113, 0.1); border: 1px solid #26A69A; border-radius: 8px; padding: 15px;">
+                                <h4 style="color:#26A69A; margin-top:0;">Boğa Tezi (Güç: %{bull_data.get('power_score', 50)})</h4>
+                            </div>
+                            """,
+                            unsafe_allow_html=True
+                        )
+                        for arg in bull_data.get("arguments", []):
+                            st.markdown(f"{arg}")
+
+                    with col_bear:
+                        st.markdown(
+                            f"""
+                            <div style="background-color: rgba(231, 76, 60, 0.1); border: 1px solid #EF5350; border-radius: 8px; padding: 15px;">
+                                <h4 style="color:#EF5350; margin-top:0;">Ayı Tezi (Risk: %{bear_data.get('power_score', 50)})</h4>
+                            </div>
+                            """,
+                            unsafe_allow_html=True
+                        )
+                        for arg in bear_data.get("arguments", []):
+                            st.markdown(f"{arg}")
+
+                    st.markdown("#### Jüri & Hakem Sentezi")
+                    st.info(f"**Hakem Kararı:** {referee.get('decision', '')}\n\n**Hesaplanan Risk / Ödül Oranı:** {referee.get('risk_reward_ratio', '1:1')}")
+
+                st.divider()
+
+                # ── BÖLÜM 3: BERKSHIRE MOAT & GÜVENLİK MARJI (ai-berkshire) ────
+                st.markdown("### Berkshire Moat & Güvenlik Marjı Denetimi (ai-berkshire)")
+                moat_res = run_berkshire_moat_analysis(stock_info)
+                if "no_data" in moat_res:
+                    st.info(moat_res["no_data"])
+                elif "error" in moat_res:
+                    st.error(moat_res["error"])
+                else:
+                    m_score = moat_res.get("score", 50)
+                    m_rating = moat_res.get("rating", "")
+                    passed = moat_res.get("passed_rules", 0)
+                    total = moat_res.get("total_rules", 10)
+
+                    col_m1, col_m2 = st.columns([1, 2])
+                    with col_m1:
+                        st.metric("Berkshire Kalite Puanı", f"%{m_score}", f"{passed}/{total} Kural Geçti", delta_color="off")
+                        st.markdown(f"**Değerlendirme:** {m_rating}")
+                    with col_m2:
+                        with st.expander("10 Maddelik Warren Buffett Kriterleri Dökümü", expanded=True):
+                            for rule in moat_res.get("checklist", []):
+                                r_icon = "Geçti" if rule.get("durum") else "Kaldı"
+                                st.markdown(f"`{r_icon}` **{rule.get('kural')}**: {rule.get('aciklama')}")
+
+            with tab9:
+                st.subheader(f"FinRobot Kurumsal Şirket Karnesi & Freqtrade Akıllı Risk ({final_ticker})")
+                st.markdown("Bu panel, **FinRobot** değerleme motoru, **Freqtrade** profesyonel risk/stop mekanizmaları ve **FinRL** piyasa rejim tespitini bir araya getirir.")
+
+                stock_info = get_stock_info(final_ticker)
+                current_p = float(df['Close'].iloc[-1])
+                atr_val = float(df['ATR'].iloc[-1]) if 'ATR' in df.columns else (current_p * 0.02)
+
+                # ── BÖLÜM 1: FINROBOT KURUMSAL KARNE & DUPONT ANALİZİ ──────────
+                st.markdown("### FinRobot 3 Aşamalı DuPont Analizi")
+                st.caption("DuPont Modeli, Özkaynak Karlılığını (ROE) üç ana bileşene ayırarak şirketin karlılık kalitesini röntgen gibi ortaya koyar:")
+                fin_res = run_finrobot_corporate_analysis(stock_info)
+                if "no_data" in fin_res:
+                    st.info(fin_res["no_data"])
+                elif "error" in fin_res:
+                    st.error(fin_res["error"])
+                else:
+                    dupont = fin_res.get("dupont", {})
+                    d_col1, d_col2, d_col3, d_col4 = st.columns(4)
+                    d_col1.metric("1. Net Kar Marjı", fmt_num(dupont.get('net_profit_margin_pct'), "%{:.2f}"))
+                    d_col2.metric("2. Aktif Devir Hızı", fmt_num(dupont.get('asset_turnover'), "{:.2f}x"))
+                    d_col3.metric("3. Finansal Kaldıraç", fmt_num(dupont.get('financial_leverage'), "{:.2f}x"))
+                    d_col4.metric("Toplam ROE", fmt_num(dupont.get('roe'), "%{:.2f}"))
+
+                    st.markdown("#### DuPont Karlılık & Verimlilik Bulguları:")
+                    for insight in dupont.get("insights", []):
+                        st.markdown(insight)
+
+                    f_health = fin_res.get("financial_health", {})
+                    st.markdown("---")
+                    st.markdown(f"#### Finansal Sağlık & İflas Riski: **{f_health.get('status', '')}**")
+                    h_col1, h_col2, h_col3 = st.columns(3)
+                    h_col1.metric("Cari Oran (Likidite)", fmt_num(f_health.get('current_ratio')), help="İdeal: > 1.5")
+                    h_col2.metric("Asit-Test / Likit Oran", fmt_num(f_health.get('quick_ratio')), help="İdeal: > 1.0")
+                    h_col3.metric("Borç / Özkaynak", fmt_num(f_health.get('debt_to_equity'), "%{:.1f}"), help="İdeal: < %100")
+
+                st.divider()
+
+                # ── BÖLÜM 2: FREQTRADE AKILLI STOP & DCA KILAVUZU ──────────────
+                st.markdown("### Freqtrade Akıllı Trailing Stop & Kademeli Alım (DCA)")
+                st.markdown("Açık kaynak trading botu **Freqtrade** mantığıyla hesaplanan dinamik iz süren stop ve risk seviyeleri:")
+                freq_res = run_freqtrade_smart_stops(current_p, atr_val)
+                _ccy = currency_label(final_ticker)
+                if not freq_res:
+                    st.info("Fiyat verisi geçersiz olduğu için stop seviyeleri hesaplanamadı.")
+                elif "error" in freq_res:
+                    st.error(freq_res["error"])
+                else:
+                    hard_s = freq_res.get("hard_stop", {})
+                    trail_s = freq_res.get("trailing_stop", {})
+
+                    fr_col1, fr_col2 = st.columns(2)
+                    with fr_col1:
+                        st.error("FREQTRADE SERT ZARAR KES (STOP-LOSS)")
+                        st.markdown(f"<h3>{hard_s.get('price', 0.0):.2f} {_ccy}</h3>", unsafe_allow_html=True)
+                        st.caption(f"Giriş fiyatının %{hard_s.get('pct_distance', 3.0)} altına veya 1.5x ATR mesafesine yerleştirilir.")
+                    with fr_col2:
+                        st.warning("DİNAMİK İZ SÜREN STOP (TRAILING STOP)")
+                        st.markdown(f"<h3>{trail_s.get('activation_price', 0.0):.2f} {_ccy}</h3>", unsafe_allow_html=True)
+                        st.caption(trail_s.get("description", ""))
+
+                    st.markdown("#### Freqtrade Minimal ROI (Dinamik Kar Alma Hedefleri)")
+                    st.dataframe(pd.DataFrame(freq_res.get("minimal_roi", [])), width="stretch")
+
+                    st.markdown("#### Kademeli Alım / Ortalama Düşürme Planı (Smart DCA)")
+                    st.dataframe(pd.DataFrame(freq_res.get("dca_plan", [])), width="stretch")
+
+                st.divider()
+
+                # ── BÖLÜM 3: FINRL PİYASA REJİMİ & VARLIK DAĞILIMI ─────────────
+                st.markdown("### FinRL Piyasa Rejimi & Varlık Dağılım Modeli")
+                finrl_res = run_finrl_regime_detection(df)
+                if "error" in finrl_res:
+                    st.error(finrl_res["error"])
+                else:
+                    st.info(f"**Aktif Piyasa Rejimi:** {finrl_res.get('regime', '')} | **Yıllık Volatilite:** %{finrl_res.get('volatility_pct', 0.0)}\n\n**Stratejik Taktik:** {finrl_res.get('tactics', '')}")
+                    st.markdown("**Bu Rejim İçin Önerilen Dinamik Portföy Tahsisi:**")
+                    _alloc = finrl_res.get("recommended_allocation") or {}
+                    if _alloc:
+                        alloc_cols = st.columns(len(_alloc))
+                        for j, (asset, pct) in enumerate(_alloc.items()):
+                            with alloc_cols[j]:
+                                st.metric(asset, pct)
                     else:
-                        st.warning("Lütfen bir soru girin.")
+                        st.caption(f"Bu rejim için önerilen tahsis yok ({finrl_res.get('action', 'İzlemede Kal')}).")
+
                         
         except Exception as e:
             st.error(f"Sistem Hatası: {str(e)}")
             import traceback
             st.code(traceback.format_exc())
 
-elif mode == "💼 Portföy Optimizasyonu (Markowitz)":
-    st.header("💼 Modern Portföy Optimizasyonu (MPT)")
+elif mode == "Portföy Optimizasyonu (Markowitz)":
+    st.header("Modern Portföy Optimizasyonu (MPT)")
     st.markdown("Bu modül, girdiğiniz hisse sepetindeki varlıklar için binlerce simülasyon koşturarak, **kârınızı maksimize edip riskinizi (varyans) minimize eden** en optimum % dağılımlarını hesaplar.")
     
     st.sidebar.markdown("---")
@@ -984,7 +1236,7 @@ elif mode == "💼 Portföy Optimizasyonu (Markowitz)":
         if len(tickers) < 2:
             st.warning("Lütfen portföy analizi için en az 2 geçerli sembol girin.")
         else:
-            with st.spinner("Yıllık getiriler çekiliyor, kovaryans matrisleri hesaplanıyor ve 5,000 Monte Carlo senaryosu çalıştırılıyor..."):
+            with st.spinner("Yıllık getiriler çekiliyor, kovaryans matrisleri hesaplanıyor ve 5,000 Monte Carlo senaryosu çalıştırılıyor…"):
                 from stock_analyzer import calculate_portfolio_optimization
                 opt_res = calculate_portfolio_optimization(tickers, period="1y")
                 
@@ -996,6 +1248,8 @@ elif mode == "💼 Portföy Optimizasyonu (Markowitz)":
                 # Plotly Chart
                 import plotly.graph_objects as go
                 results = opt_res["results"]
+                import numpy as np
+                results = np.array(results)
                 fig = go.Figure()
                 fig.add_trace(go.Scatter(
                     x=results[1,:], # Volatility
@@ -1039,34 +1293,34 @@ elif mode == "💼 Portföy Optimizasyonu (Markowitz)":
                     height=500
                 )
                 
-                st.plotly_chart(fig, use_container_width=True)
+                show_fig(fig)
                 
                 st.markdown("---")
                 w_col1, w_col2 = st.columns(2)
                 
                 with w_col1:
-                    st.error("🏆 Maksimum Sharpe Portföyü (En İyi Risk/Getiri Oranı)")
+                    st.error("Maksimum Sharpe Portföyü (En İyi Risk/Getiri Oranı)")
                     st.metric("Beklenen Yıllık Getiri", f"%{max_sharpe['return']*100:.2f}")
                     st.metric("Beklenen Risk", f"%{max_sharpe['volatility']*100:.2f}")
                     
-                    st.markdown("#### ⚖️ İdeal Dağılım (%):")
+                    st.markdown("#### İdeal Dağılım (%):")
                     for sym, weight in max_sharpe["weights"].items():
                         st.write(f"- **{sym}**: %{weight*100:.1f}")
                         
                 with w_col2:
-                    st.info("🛡️ Minimum Varyans Portföyü (En Düşük Oynaklık/Risk)")
+                    st.info("Minimum Varyans Portföyü (En Düşük Oynaklık/Risk)")
                     st.metric("Beklenen Yıllık Getiri", f"%{min_vol['return']*100:.2f}")
                     st.metric("Beklenen Risk", f"%{min_vol['volatility']*100:.2f}")
                     
-                    st.markdown("#### ⚖️ Korumacı Dağılım (%):")
+                    st.markdown("#### Korumacı Dağılım (%):")
                     for sym, weight in min_vol["weights"].items():
                         st.write(f"- **{sym}**: %{weight*100:.1f}")
 
-elif mode == "🤖 Gelişmiş AI Hisse Tarama":
-    st.header("🤖 Yapay Zeka Destekli Filtreleme (Screener)")
+elif mode == "Hisse Tarama":
+    st.header("Yapay Zeka Destekli Filtreleme (Screener)")
     st.markdown("Piyasadaki hisseleri anlık olarak filtreler ve içlerinden yatırıma en uygun olanları (RSI şişmemiş, ML Yükseliş ihtimali > %60 olanlar) çıkarır.")
     
-    t_tab1, t_tab2, t_tab3 = st.tabs(["🇺🇸 ABD Piyasası", "🇹🇷 Borsa İstanbul (BİST)", "🏦 TEFAS Fonları"])
+    t_tab1, t_tab2, t_tab3 = st.tabs(["ABD Piyasası", "Borsa İstanbul (BİST)", "TEFAS Fonları"])
     
     with t_tab1:
         st.subheader("ABD Hisse Senedi Piyasası")
@@ -1082,31 +1336,33 @@ elif mode == "🤖 Gelişmiş AI Hisse Tarama":
         
         us_min_prob = st.slider("Yapay Zeka Minimum Yükseliş İhtimali (%)", min_value=0.0, max_value=100.0, value=50.0, step=1.0)
         
-        scan_us_btn = st.button("🇺🇸 ABD Piyasasını Tara", type="primary")
+        scan_us_btn = st.button("ABD Piyasasını Tara", type="primary")
         if scan_us_btn:
             # Finviz arka planı için Türkçe detayı kes (: "Technology (Teknoloji)" -> "Technology")
             raw_sector = us_sector_filter.split(" (")[0]
-            with st.spinner("Finviz üzerinden piyasa filtreleri uygulanıyor ve model koşturuluyor... (1-2 dakika sürebilir)"):
-                champions, scan_errors = screen_us_stocks(price_filter=us_price_filter, sector_filter=raw_sector, min_prob=us_min_prob)
-            
+            with st.spinner("Finviz üzerinden piyasa filtreleri uygulanıyor ve model koşturuluyor… (1-2 dakika sürebilir)"):
+                champions, scan_errors, scan_notice = screen_us_stocks(price_filter=us_price_filter, sector_filter=raw_sector, min_prob=us_min_prob)
+
+            if scan_notice:
+                st.warning(scan_notice)
             if scan_errors:
                 st.caption("Tarama sirasinda atlanan veya veri yetersizligi nedeniyle elenen bazi semboller oldu. Ilk birkaci: " + " | ".join(scan_errors[:3]))
 
             if champions:
                 st.success(f"Kriterleri ve AI Elemesini Geçen **{len(champions)}** Hisse Bulundu!")
                 for champ in champions:
-                    with st.expander(f"⭐ {champ['Ticker']} — Fiyat: ${champ['Price']:.2f} | ML Yükseliş: %{champ['Prob']:.1f} | RSI: {champ['RSI']:.1f}", expanded=False):
+                    with st.expander(f"{champ['Ticker']} — Fiyat: ${champ['Price']:.2f} | ML Yükseliş: %{champ['Prob']:.1f} | RSI: {champ['RSI']:.1f}", expanded=False):
                         col_a, col_b, col_c = st.columns(3)
                         col_a.metric("Yükseliş İhtimali", f"%{champ['Prob']:.1f}")
                         col_b.metric("RSI", f"{champ['RSI']:.1f}")
                         col_c.metric("Fiyat", f"${champ['Price']:.2f}")
                         
                         if champ['Prob'] >= 60:
-                            st.success(f"📈 Model bu hisse için **güçlü yükseliş** sinyali veriyor.")
+                            st.success(f"Model bu hisse için **güçlü yükseliş** sinyali veriyor.")
                         elif champ['Prob'] >= 40:
-                            st.info(f"⚖️ Model kararsız, dikkatli olun.")
+                            st.info(f"Model kararsız, dikkatli olun.")
                         else:
-                            st.warning(f"📉 Düşük olasılık, model yükseliş beklemiyor.")
+                            st.warning(f"Düşük olasılık, model yükseliş beklemiyor.")
             else:
                 st.warning("Bu kriterlerde uygun ABD hissesi bulunamadı. Fiyat filtresini veya minimum yükseliş ihtimalini düşürmeyi deneyin.")
 
@@ -1126,24 +1382,26 @@ elif mode == "🤖 Gelişmiş AI Hisse Tarama":
             mcap_min = st.number_input("Minimum Piyasa Değeri (Milyon TL) (Opsiyonel)", min_value=0.0, value=0.0, step=100.0, help="0 = Filtre kapalı")
             mcap_val = mcap_min if mcap_min > 0 else None
             
-        scan_bist_btn = st.button("🇹🇷 BİST Piyasasını Tara", type="primary")
+        scan_bist_btn = st.button("BİST Piyasasını Tara", type="primary")
         if scan_bist_btn:
-            with st.spinner(f"BORSAPY: {bist_index} bileşenleri taranıyor, temel ve teknik analiz yapılıyor..."):
-                champions, scan_errors = screen_bist_stocks(
-                    index_name=bist_index, 
-                    max_price=bist_max_price, 
+            with st.spinner(f"BORSAPY: {bist_index} bileşenleri taranıyor, temel ve teknik analiz yapılıyor…"):
+                champions, scan_errors, scan_notice = screen_bist_stocks(
+                    index_name=bist_index,
+                    max_price=bist_max_price,
                     min_prob=bist_min_prob,
                     pe_max=pe_val,
                     market_cap_min=mcap_val
                 )
-            
+
+            if scan_notice:
+                st.warning(scan_notice)
             if scan_errors:
                 st.caption("Tarama sirasinda atlanan veya veri yetersizligi nedeniyle elenen bazi semboller oldu. Ilk birkaci: " + " | ".join(scan_errors[:3]))
 
             if champions:
                 st.success(f"Kriterleri ve AI Elemesini Geçen **{len(champions)}** Hisse Bulundu!")
                 for champ in champions:
-                    with st.expander(f"⭐ {champ['Ticker']} — Fiyat: {champ['Price']:.2f} TL | ML Yükseliş: %{champ['Prob']:.1f} | RSI: {champ['RSI']:.1f}", expanded=False):
+                    with st.expander(f"{champ['Ticker']} — Fiyat: {champ['Price']:.2f} TL | ML Yükseliş: %{champ['Prob']:.1f} | RSI: {champ['RSI']:.1f}", expanded=False):
                         col_a, col_b, col_c = st.columns(3)
                         col_a.metric("Yükseliş İhtimali", f"%{champ['Prob']:.1f}")
                         col_b.metric("RSI", f"{champ['RSI']:.1f}")
@@ -1157,16 +1415,16 @@ elif mode == "🤖 Gelişmiş AI Hisse Tarama":
                             b_c2.metric("Yabancı Oranı", b_data.get("Yabancı Oranı", "-"))
                         
                         if champ['Prob'] >= 60:
-                            st.success(f"📈 Model bu hisse için **güçlü yükseliş** sinyali veriyor.")
+                            st.success(f"Model bu hisse için **güçlü yükseliş** sinyali veriyor.")
                         elif champ['Prob'] >= 40:
-                            st.info(f"⚖️ Model kararsız, dikkatli olun.")
+                            st.info(f"Model kararsız, dikkatli olun.")
                         else:
-                            st.warning(f"📉 Düşük olasılık, model yükseliş beklemiyor.")
+                            st.warning(f"Düşük olasılık, model yükseliş beklemiyor.")
             else:
                 st.warning("Bu fiyat aralığında modeli geçebilen BİST hissesi bulunamadı. Maksimum fiyatı artırın veya minimum ihtimali düşürün.")
 
     with t_tab3:
-        st.subheader("🏦 TEFAS Fon Tarama")
+        st.subheader("TEFAS Fon Tarama")
         st.markdown("Borsapy üzerinden TEFAS verilerini çekerek en iyi performans gösteren fonları filtreleyin.")
         
         col_f1, col_f2 = st.columns(2)
@@ -1176,19 +1434,19 @@ elif mode == "🤖 Gelişmiş AI Hisse Tarama":
         with col_f2:
             min_ret_1y = st.number_input("Minimum Yıllık Getiri (%)", min_value=0.0, value=50.0, step=5.0)
             
-        if st.button("🔍 Fonları Filtrele", type="primary"):
-            with st.spinner("TEFAS verileri analiz ediliyor..."):
+        if st.button("Fonları Filtrele", type="primary"):
+            with st.spinner("TEFAS verileri analiz ediliyor…"):
                 fund_df, f_err = screen_tefas_funds(fund_type=f_type, min_return_1y=min_ret_1y)
             
             if f_err:
                 st.error(f"Hata: {f_err}")
             elif not fund_df.empty:
                 st.success(f"Kriterlere uygun {len(fund_df)} fon bulundu.")
-                st.dataframe(fund_df, use_container_width=True, hide_index=True)
+                st.dataframe(fund_df, width="stretch", hide_index=True)
             else:
                 st.warning("Uygun fon bulunamadı.")
 
-elif mode == "🌍 Makro Ekonomi ve Global":
+elif mode == "Makro Ekonomi":
     # Dashboard123'ün macro dashboard bileşenini entegre ettik
     try:
         # Zorla çevresel değişkene API yazalım ki başka hiçbir yere bakmasın
@@ -1199,8 +1457,8 @@ elif mode == "🌍 Makro Ekonomi ve Global":
 
         os.environ["FRED_API_KEY"] = fred_api_key
 
-        from components.macro_dashboard import render_macro_dashboard
-        
+        from components import macro_dashboard as _md
+
         # Standart Dark Tema renk kodları (Dashboard123 beklentisine uygun)
         colors = {
             "bg_main": "#0E1117",
@@ -1214,8 +1472,58 @@ elif mode == "🌍 Makro Ekonomi ve Global":
             "blue": "#007BFF"
         } 
         
-        st.info("💡 Not: Resesyon ve S&P 500 P/E geçmiş verileri için FRED API anahtarı sisteme otomatik (gömülü) olarak sağlandı.")
-        render_macro_dashboard(colors, theme="dark")
+        # Performans: Dashboard123'ün render_macro_dashboard'u 5 bölümün HEPSİNİ (onlarca FRED
+        # serisi) her açılışta çiziyordu (~110 sn). Burada yalnızca seçili bölüm çizilir.
+        _sections = {
+            "Getiri Eğrisi": _md._render_yield_curve_tab,
+            "Enflasyon": _md._render_inflation_tab,
+            "Fed Politikası": _md._render_fed_policy_tab,
+            "M2 vs Hisseler": _md._render_m2_tab,
+            "PMI & Öncü Göstergeler": _md._render_pmi_tab,
+        }
+        st.header("Makro Göstergeler")
+        _mc1, _mc2 = st.columns([6, 1])
+        with _mc1:
+            _sec = st.segmented_control("Bölüm", list(_sections), default="Getiri Eğrisi",
+                                        key="macro_section", label_visibility="collapsed")
+        with _mc2:
+            if st.button("Yenile", key="refresh_macro_app", help="FRED verilerini yeniden çek",
+                         width="stretch"):
+                _md._clear_macro_cache()
+                st.rerun()
+        st.caption("Veriler, .env dosyanızdaki FRED_API_KEY ile FRED'den çekilir ve 6-24 saat önbellekte tutulur.")
+        _sec = _sec or "Getiri Eğrisi"
+
+        # Bölümün ihtiyaç duyduğu (önbellekli) FRED serilerini PARALEL ısıt; çizim sırasında
+        # aynı fonksiyonlar önbellekten anında döner. Sıralı çekim ~60 sn sürüyordu.
+        from services import fred_data as _fd
+        _k = fred_api_key
+        _prefetch = {
+            "Getiri Eğrisi": [lambda: _fd.fetch_yield_curve(_k), lambda: _fd.fetch_spread_history(_k),
+                              lambda: _fd.fetch_recession_periods(_k), lambda: _fd.fetch_10y1y_spread_history(_k),
+                              lambda: _fd.fetch_sp500_pe_data(_k), lambda: _fd.fetch_international_yields(_k)],
+            "Enflasyon": [lambda: _fd.fetch_inflation_data(_k), lambda: _fd.fetch_international_cpi_latest(_k)],
+            "Fed Politikası": [lambda: _fd.fetch_fed_rate_data(_k)],
+            "M2 vs Hisseler": [lambda: _fd.fetch_m2_data(_k)],
+            "PMI & Öncü Göstergeler": [lambda: _fd.fetch_cli_latest(_k), lambda: _fd.fetch_recession_periods(_k)],
+        }.get(_sec, [])
+        if len(_prefetch) > 1:
+            from concurrent.futures import ThreadPoolExecutor as _TPE
+            from streamlit.runtime.scriptrunner import add_script_run_ctx, get_script_run_ctx
+            _ctx = get_script_run_ctx()
+
+            def _warm(fn):
+                add_script_run_ctx(ctx=_ctx)
+                try:
+                    fn()
+                except Exception:
+                    pass  # hata olursa çizim sırasında normal yoldan tekrar denenir
+
+            with st.spinner("FRED verileri çekiliyor…"):
+                with _TPE(max_workers=len(_prefetch)) as _ex:
+                    list(_ex.map(_warm, _prefetch))
+
+        _sections[_sec](fred_api_key, colors, "dark")
         
     except ImportError as e:
         st.error("Dashboard123 'macro_dashboard' modülleri yüklenemedi. 'trade/Dashboard123-main' dizin yapısı kontrol edilmeli.")
@@ -1225,52 +1533,59 @@ elif mode == "🌍 Makro Ekonomi ve Global":
         import traceback
         st.code(traceback.format_exc())
 
-elif mode == "🤖 Otomatik Al-Sat & Paper Trading (Bot)":
-    st.header("🤖 Yapay Zeka Destekli Otomatik Al-Sat (Paper Trading)")
+elif mode == "Al-Sat Simülasyonu (Bot)":
+    st.header("Yapay Zeka Destekli Otomatik Al-Sat (Paper Trading)")
     st.markdown("4 farklı kanıtlanmış strateji arasından seç veya YZ'ye bırak — bot geçmiş veriler üzerinde simüle eder.")
 
-    bt_tab1, bt_tab2 = st.tabs(["🇹🇷 Borsa (Paper Trading) Simülasyonu", "🌐 Kripto (CCXT) Canlı Bağlantı"])
+    bt_tab3, bt_tab1, bt_tab2 = st.tabs(["Gün İçi İşlem Masası (ORB)", "Borsa (Paper Trading) Simülasyonu", "Kripto (CCXT) Canlı Bağlantı"])
+
+    with bt_tab3:
+        try:
+            from day_trade_ui import render_day_trade_desk
+            render_day_trade_desk(show_fig)
+        except Exception as e:
+            st.error(f"Gün içi işlem masası yüklenemedi: {e}")
 
     with bt_tab1:
         # ── Strateji Tanımları (araştırmaya dayalı) ──────────────────────────
         STRATEGY_INFO = {
-            "⚡ Agresif Day Trading": {
+            "Agresif Day Trading": {
                 "desc": "RSI(5) < 30 + MACD kesişimi + Hacim patlaması (Vol Ratio > 1.5). Kısa vadeli, sık işlem.",
                 "giriş": "RSI(5) 30'un altına düşüp tekrar çıkarken + MACD bullish kesişim + hacim ortalamanın 1.5 katı üstünde",
                 "çıkış": "RSI(5) > 80 veya MACD bearish kesişim",
-                "risk": "🔴 Yüksek",
+                "risk": "Yüksek",
                 "uygun": "Kripto & volatil hisseler",
                 "kaynak": "QuantifiedStrategies: RSI(5) stratejisi %80+ başarı oranı raporlandı",
             },
-            "🛡️ Güvenli Swing Trading": {
+            "Güvenli Swing Trading": {
                 "desc": "Williams %R(10) < -90 girişi, -20 çıkışı. Fiyat SMA200 üstünde. Backtest: sadece 2 negatif yıl (1993'ten beri).",
                 "giriş": "Fiyat > SMA200 + Williams %R < -90 (aşırı satım)",
                 "çıkış": "Williams %R > -20 (aşırı alım) veya fiyat SMA200 altına düşerse",
-                "risk": "🟢 Düşük",
+                "risk": "Düşük",
                 "uygun": "BIST & ABD büyük şirketler",
                 "kaynak": "QuantifiedStrategies: Williams %R swing trading için en iyi indikatör seçildi",
             },
-            "📈 Trend Takip (MACD+ADX)": {
+            "Trend Takip (MACD+ADX)": {
                 "desc": "MACD sıfır üstünde + ADX > 25 + +DI > -DI. Trend güçlü olduğu sürece pozisyonda kal.",
                 "giriş": "MACD > sinyal + MACD > 0 + ADX > 25 + Plus_DI > Minus_DI",
                 "çıkış": "MACD sinyal altına düşerse veya ADX < 20 (trend zayıflıyor)",
-                "risk": "🟡 Orta",
+                "risk": "Orta",
                 "uygun": "Güçlü trend dönemleri, her piyasa",
                 "kaynak": "ForexTester backtest: MACD+ADX kombinasyonu güçlü trend teyidi sağlar",
             },
-            "🔄 Ortalamaya Dönüş (Bollinger+RSI)": {
+            "Ortalamaya Dönüş (Bollinger+RSI)": {
                 "desc": "Bollinger alt bandı dokunuşu + RSI < 35 + VWAP sapması negatif. Mean-reversion.",
                 "giriş": "Fiyat BB alt bandına değerse + RSI < 35 + Fiyat VWAP altında",
                 "çıkış": "Fiyat BB orta bandına (SMA20) ulaştığında veya RSI > 65",
-                "risk": "🟡 Düşük-Orta",
+                "risk": "Düşük-Orta",
                 "uygun": "Yatay piyasalar, konsolide hisseler",
                 "kaynak": "Cloudzy/LiteFinance: BB + RSI kombinasyonu yatay piyasada etkili",
             },
-            "🚀 Beat the Market (Zarattini/Aziz)": {
+            "Beat the Market (Zarattini/Aziz)": {
                 "desc": "Kurumsal Day Trading: Noise Area kırılımı + VWAP Trailing Stop + Volatilite Hedefli Büyüklük.",
                 "giriş": "Fiyat > Noise Area Üst Sınırı (veya < Alt Sınırı) + Sadece HH:00/HH:30 dilimleri",
                 "çıkış": "VWAP Trailing Stop veya 16:00 Gün Kapanışı",
-                "risk": "🟡 Orta-Yüksek",
+                "risk": "Orta-Yüksek",
                 "uygun": "SPY, QQQ ve Yüksek Likiditeli Hisseler",
                 "kaynak": "Concretum Research: Intraday Momentum Strategy for S&P500 ETF (2024)",
             },
@@ -1281,23 +1596,24 @@ elif mode == "🤖 Otomatik Al-Sat & Paper Trading (Bot)":
 
         with col_left:
             sim_ticker = st.text_input(
-                "📊 Hisse / Kripto Sembolü",
+                "Hisse / Kripto Sembolü",
                 "THYAO.IS",
                 key="sim_ticker",
                 help="BİST: THYAO.IS | ABD: AAPL | Kripto: BTC-USD"
             ).upper()
-            sim_period = st.selectbox("📅 Dönem", ["6mo", "1y", "2y"], index=1, key="sim_period")
-            initial_balance = st.number_input("💰 Başlangıç Bakiyesi ($)", value=10000, step=1000, key="sim_balance")
+            sim_period = st.selectbox("Dönem", ["6mo", "1y", "2y"], index=1, key="sim_period")
+            _bot_ccy = currency_label(sim_ticker)
+            initial_balance = st.number_input(f"Başlangıç Bakiyesi ({_bot_ccy})", value=10000, step=1000, key="sim_balance")
 
         with col_right:
-            st.markdown("#### 🤖 Strateji Seçimi")
+            st.markdown("#### Strateji Seçimi")
             strategy_mode = st.radio(
                 "",
-                ["🧠 YZ Otomatik Seçsin", "👤 Ben Seçeyim"],
+                ["YZ Otomatik Seçsin", "Ben Seçeyim"],
                 key="strategy_mode",
                 horizontal=True
             )
-            if strategy_mode == "👤 Ben Seçeyim":
+            if strategy_mode == "Ben Seçeyim":
                 selected_strategy = st.selectbox(
                     "Strateji:",
                     list(STRATEGY_INFO.keys()),
@@ -1309,48 +1625,64 @@ elif mode == "🤖 Otomatik Al-Sat & Paper Trading (Bot)":
 
         # ── Strateji kartları ────────────────────────────────────────────────
         st.markdown("---")
-        st.markdown("##### 📚 Strateji Detayları")
+        st.markdown("##### Strateji Detayları")
         show_strats = [selected_strategy] if selected_strategy else list(STRATEGY_INFO.keys())
         cols = st.columns(len(show_strats))
         for col, sname in zip(cols, show_strats):
             info = STRATEGY_INFO[sname]
             with col:
                 st.markdown(f"""
-                <div style='background:#1a1d2e;border-radius:10px;padding:12px;border:1px solid #2d3153;height:100%'>
-                <b style='color:#00d4ff'>{sname}</b><br>
-                <small style='color:#8892b0'>{info['desc']}</small><br><br>
+                <div style='background:#161A22;border-radius:10px;padding:12px;border:1px solid #262B36;height:100%'>
+                <b style='color:#D9A441'>{sname}</b><br>
+                <small style='color:#8B93A1'>{info['desc']}</small><br><br>
                 <b style='color:#64ffda'>Giriş:</b> <small>{info['giriş']}</small><br>
                 <b style='color:#ff6b6b'>Çıkış:</b> <small>{info['çıkış']}</small><br>
                 <b>Risk:</b> {info['risk']} | <b>Uygun:</b> <small>{info['uygun']}</small><br>
-                <small style='color:#4a5568'>📖 {info['kaynak']}</small>
+                <small style='color:#4a5568'>{info['kaynak']}</small>
                 </div>
                 """, unsafe_allow_html=True)
 
         st.markdown("")
 
-        if st.button("🚀 Botu Başlat", type="primary", key="start_bot"):
-            with st.spinner(f"{sim_ticker} için strateji analizi yapılıyor..."):
+        if st.button("Botu Başlat", type="primary", key="start_bot"):
+            with st.spinner(f"{sim_ticker} için strateji analizi yapılıyor…"):
                 try:
-                    if selected_strategy == "🚀 Beat the Market (Zarattini/Aziz)":
+                    _eq_override = None  # intraday motorunun kendi equity serisi
+                    if selected_strategy == "Beat the Market (Zarattini/Aziz)":
                         from intraday_strategy_engine import IntradayMomentumEngine
                         engine = IntradayMomentumEngine()
-                        # Makale stratejisi için 1dk veri çekiyoruz (Maksimum 30 gün yfinance sınırı)
-                        with st.spinner("1 Dakikalık Intraday veriler çekiliyor (Borsapy/yFinance)..."):
-                            df_sim = engine.fetch_intraday_data(sim_ticker, period="1mo", interval="1m")
+                        # Yahoo sınırı: 1 dk veri en fazla 8 gün, 5 dk veri 60 gün.
+                        # Strateji 14 günlük sigma ısınması istediği için 60 günlük 5 dk veri kullanılır.
+                        with st.spinner("5 dakikalık intraday veriler çekiliyor (son 60 gün)…"):
+                            df_sim = engine.fetch_intraday_data(sim_ticker, period="60d", interval="5m")
                             final_ticker_sim = sim_ticker
+                        if df_sim is None or df_sim.empty:
+                            st.error(f"'{sim_ticker}' için intraday veri bulunamadı. Bu strateji SPY, QQQ gibi "
+                                     "likit ABD sembolleri için tasarlanmıştır.")
+                            st.stop()
                     else:
-                        df_sim, final_ticker_sim = fetch_data(sim_ticker, period=sim_period)
-                        df_sim = calculate_technical_indicators(df_sim)
-                        df_sim = df_sim.dropna()
-                    
+                        # Göstergelerin (SMA200, 52 hafta) ısınması için seçilen dönemden uzun
+                        # geçmiş çekilir, hesaplamadan sonra seçilen döneme kırpılır.
+                        _warmup = {"6mo": "2y", "1y": "2y", "2y": "5y"}.get(sim_period, "2y")
+                        _months = {"6mo": 6, "1y": 12, "2y": 24}.get(sim_period, 12)
+                        df_full, final_ticker_sim = safe_fetch(sim_ticker, _warmup)
+                        df_full = calculate_technical_indicators(df_full)
+                        _start = df_full.index[-1] - pd.DateOffset(months=_months)
+                        df_sim = df_full[df_full.index > _start]
+                        # Sadece stratejilerin kullandığı sütunlarda NaN olan satırlar atılır
+                        _needed = ['Close', 'RSI', 'MACD', 'MACD_Signal', 'ADX', 'Plus_DI', 'Minus_DI',
+                                   'SMA_200', 'BB_Lower', 'BB_Middle', 'Williams_R', 'Volume_Ratio', 'VWAP']
+                        df_sim = df_sim.dropna(subset=[c for c in _needed if c in df_sim.columns])
+
                     if df_sim.empty:
-                        st.error("⚠️ Yeterli veri bulunamadı! Lütfen 'Dönem' ayarını 1y veya 2y olarak değiştirin (SMA200 gibi uzun vadeli göstergelerin hesaplanabilmesi için en az 1 yıllık geçmiş veriye ihtiyaç vardır).")
+                        st.error("Bu sembolün geçmişi göstergeleri hesaplamak için yetersiz "
+                                 "(SMA200 için en az ~200 işlem günü gerekir). Daha eski bir sembol deneyin.")
                         st.stop()
                         
                     market_type = detect_market_type(final_ticker_sim)
 
                     # ── YZ Otomatik Strateji Seçimi ──────────────────────────
-                    if strategy_mode == "🧠 YZ Otomatik Seçsin":
+                    if strategy_mode == "YZ Otomatik Seçsin":
                         last = df_sim.iloc[-1]
                         adx_val  = last.get('ADX', 0)
                         rsi_val  = last.get('RSI', 50)
@@ -1358,7 +1690,7 @@ elif mode == "🤖 Otomatik Al-Sat & Paper Trading (Bot)":
                         bb_pos   = last.get('BB_Position', 0.5)
                         sma200   = last.get('SMA_200', last['Close'])
                         price    = last['Close']
-                        wr_val   = last.get('WilliamsR', -50)
+                        wr_val   = last.get('Williams_R', -50)
 
                         # Piyasa rejimi tespiti
                         is_trending   = adx_val > 25
@@ -1369,23 +1701,23 @@ elif mode == "🤖 Otomatik Al-Sat & Paper Trading (Bot)":
 
                         # YZ karar mantığı
                         if is_trending and adx_val > 30:
-                            auto_strategy = "📈 Trend Takip (MACD+ADX)"
+                            auto_strategy = "Trend Takip (MACD+ADX)"
                             reason = f"ADX={adx_val:.1f} güçlü trend tespit edildi (>25)"
                         elif above_sma200 and wr_val < -80:
-                            auto_strategy = "🛡️ Güvenli Swing Trading"
+                            auto_strategy = "Güvenli Swing Trading"
                             reason = f"Fiyat SMA200 üstünde ve Williams %R={wr_val:.1f} aşırı satım"
                         elif is_oversold and is_bb_low:
-                            auto_strategy = "🔄 Ortalamaya Dönüş (Bollinger+RSI)"
+                            auto_strategy = "Ortalamaya Dönüş (Bollinger+RSI)"
                             reason = f"RSI={rsi_val:.1f} aşırı satım + Bollinger alt bandı yakını"
                         elif is_highvol and market_type == 'crypto':
-                            auto_strategy = "⚡ Agresif Day Trading"
+                            auto_strategy = "Agresif Day Trading"
                             reason = f"Kripto + yüksek hacim (Vol Ratio={vol_r:.1f}x)"
                         else:
-                            auto_strategy = "🛡️ Güvenli Swing Trading"
+                            auto_strategy = "Güvenli Swing Trading"
                             reason = "Belirsiz piyasa — en güvenli strateji seçildi"
 
                         selected_strategy = auto_strategy
-                        st.success(f"🧠 YZ Kararı: **{auto_strategy}**")
+                        st.success(f"YZ Kararı: **{auto_strategy}**")
                         st.caption(f"Sebep: {reason}")
 
                     st.markdown(f"#### ▶ Strateji: {selected_strategy}")
@@ -1437,7 +1769,7 @@ elif mode == "🤖 Otomatik Al-Sat & Paper Trading (Bot)":
                         buy_cond  = False
                         sell_cond = False
 
-                        if selected_strategy == "⚡ Agresif Day Trading":
+                        if selected_strategy == "Agresif Day Trading":
                             # RSI(5) yerine RSI(14) kullanıyoruz (mevcut indikatörden)
                             # Giriş: RSI aşırı satımdan çıkıyor + MACD bullish + yüksek hacim
                             buy_cond  = (rsi < 32 and
@@ -1447,12 +1779,12 @@ elif mode == "🤖 Otomatik Al-Sat & Paper Trading (Bot)":
                             sell_cond = (rsi > 75 or
                                         (macd < macd_s and prev_macd >= prev_macd_s))
 
-                        elif selected_strategy == "🛡️ Güvenli Swing Trading":
+                        elif selected_strategy == "Güvenli Swing Trading":
                             # Williams %R: < -80 giriş, > -25 çıkış + SMA200 filtresi
                             buy_cond  = (cp > sma200 and wr < -80)
                             sell_cond = (wr > -25 or cp < sma200)
 
-                        elif selected_strategy == "📈 Trend Takip (MACD+ADX)":
+                        elif selected_strategy == "Trend Takip (MACD+ADX)":
                             # MACD sıfır üstünde + ADX > 25 + +DI > -DI
                             buy_cond  = (macd > macd_s and
                                         macd > 0 and
@@ -1461,7 +1793,7 @@ elif mode == "🤖 Otomatik Al-Sat & Paper Trading (Bot)":
                             sell_cond = ((macd < macd_s and prev_macd >= prev_macd_s) or
                                         adx_v < 20)
 
-                        elif selected_strategy == "🚀 Beat the Market (Zarattini/Aziz)":
+                        elif selected_strategy == "Beat the Market (Zarattini/Aziz)":
                             # Bu strateji kendi motoruyla (intraday_strategy_engine) çalışır
                             # Bu yüzden döngü yerine doğrudan motoru çağırıp sonuçları alıyoruz
                             res, err = engine.run_backtest(df_sim, initial_balance=balance, commission=commission)
@@ -1469,9 +1801,10 @@ elif mode == "🤖 Otomatik Al-Sat & Paper Trading (Bot)":
                                 st.error(err)
                                 st.stop()
                             
-                            # Log ve Equity'yi senkronize et
+                            # Log ve Equity'yi senkronize et (motorun kendi zaman indeksiyle)
                             trade_log = res["trade_log"]
-                            equity_list = res["equity_curve"].tolist()
+                            _eq_override = res["equity_curve"]
+                            equity_list = _eq_override.tolist()
                             balance = res["final_balance"]
                             
                             # Döngüden çık (motor tüm süreci yönetti)
@@ -1486,23 +1819,12 @@ elif mode == "🤖 Otomatik Al-Sat & Paper Trading (Bot)":
                             tarih_str = _sim_dates[i].strftime("%d.%m.%Y")
                             trade_log.append({
                                 "Tarih": tarih_str,
-                                "İşlem": "🟢 AL",
+                                "İşlem": "AL",
                                 "Fiyat": f"{cp:.4f}",
                                 "Hisse": f"{shares:.4f}",
                                 "Bakiye": "Pozisyonda"
                             })
-                            
-                            # Telegram Bildirimi
-                            if st.session_state.get("tg_notify_buy") and st.session_state.get("tg_bot_token") and st.session_state.get("tg_chat_id"):
-                                import requests
-                                msg = f"🟢 *Hisse Avcısı SİNYAL AL*\nSembol: {final_ticker_sim}\nFiyat: {cp:.4f}\nStrateji: {selected_strategy}\nTarih: {tarih_str}"
-                                try:
-                                    requests.post(
-                                        f"https://api.telegram.org/bot{st.session_state['tg_bot_token']}/sendMessage",
-                                        json={"chat_id": st.session_state["tg_chat_id"], "text": msg, "parse_mode": "Markdown"},
-                                        timeout=3
-                                    )
-                                except: pass
+
 
                         elif sell_cond and position > 0:
                             proceeds = position * cp * (1 - commission)
@@ -1512,23 +1834,12 @@ elif mode == "🤖 Otomatik Al-Sat & Paper Trading (Bot)":
                             tarih_str = _sim_dates[i].strftime("%d.%m.%Y")
                             trade_log.append({
                                 "Tarih": tarih_str,
-                                "İşlem": "🔴 SAT",
+                                "İşlem": "SAT",
                                 "Fiyat": f"{cp:.4f}",
                                 "Hisse": "-",
-                                "Bakiye": f"${proceeds:,.2f}"
+                                "Bakiye": f"{proceeds:,.2f} {_bot_ccy}"
                             })
-                            
-                            # Telegram Bildirimi
-                            if st.session_state.get("tg_notify_sell") and st.session_state.get("tg_bot_token") and st.session_state.get("tg_chat_id"):
-                                import requests
-                                msg = f"🔴 *Hisse Avcısı SİNYAL SAT*\nSembol: {final_ticker_sim}\nFiyat: {cp:.4f}\nStrateji: {selected_strategy}\nTarih: {tarih_str}"
-                                try:
-                                    requests.post(
-                                        f"https://api.telegram.org/bot{st.session_state['tg_bot_token']}/sendMessage",
-                                        json={"chat_id": st.session_state["tg_chat_id"], "text": msg, "parse_mode": "Markdown"},
-                                        timeout=3
-                                    )
-                                except: pass
+
 
                         equity_list.append(balance + position * cp)
 
@@ -1539,20 +1850,23 @@ elif mode == "🤖 Otomatik Al-Sat & Paper Trading (Bot)":
                         balance  = proceeds
                         trade_log.append({
                             "Tarih": df_sim.index[-1].strftime("%d.%m.%Y"),
-                            "İşlem": "⚪ OTOMATİK KAPANIŞ",
+                            "İşlem": "OTOMATİK KAPANIŞ",
                             "Fiyat": f"{final_price:.4f}",
                             "Hisse": "-",
-                            "Bakiye": f"${proceeds:,.2f}"
+                            "Bakiye": f"{proceeds:,.2f} {_bot_ccy}"
                         })
 
                     profit_pct  = (balance - initial_balance) / initial_balance * 100
                     bah_return  = (df_sim['Close'].iloc[-1] / df_sim['Close'].iloc[0] - 1) * 100
                     alfa        = profit_pct - bah_return
-                    n_trades    = len([t for t in trade_log if "AL" in t["İşlem"]])
+                    n_trades    = len([t for t in trade_log if "AL" in t["İşlem"] or "GİRİŞ" in t["İşlem"]])
 
                     # Equity eğrisi için index
-                    eq_index = df_sim.index[:len(equity_list)]
-                    eq_series = pd.Series(equity_list[:len(eq_index)], index=eq_index)
+                    if _eq_override is not None:
+                        eq_series = _eq_override
+                    else:
+                        eq_index = df_sim.index[:len(equity_list)]
+                        eq_series = pd.Series(equity_list[:len(eq_index)], index=eq_index)
 
                     # Max drawdown
                     roll_max  = eq_series.cummax()
@@ -1560,18 +1874,17 @@ elif mode == "🤖 Otomatik Al-Sat & Paper Trading (Bot)":
                     max_dd    = drawdown.min()
 
                     # ── Sonuç Gösterimi ───────────────────────────────────────
-                    st.success("✅ Simülasyon tamamlandı!")
+                    st.success("Simülasyon tamamlandı!")
 
                     m1, m2, m3, m4 = st.columns(4)
-                    m1.metric("Son Bakiye", f"${balance:,.0f}", f"%{profit_pct:+.1f}")
+                    m1.metric("Son Bakiye", f"{balance:,.0f} {_bot_ccy}", f"{profit_pct:+.1f}%")
                     m2.metric("Buy & Hold Getiri", f"%{bah_return:+.1f}")
-                    m3.metric("Alfa (Strateji − B&H)", f"%{alfa:+.1f}",
-                              delta_color="normal" if alfa > 0 else "inverse")
+                    m3.metric("Alfa (Strateji − B&H)", f"%{alfa:+.1f}")
                     m4.metric("Max Drawdown", f"%{max_dd:.1f}")
 
                     c2_1, c2_2 = st.columns(2)
                     c2_1.metric("Toplam İşlem Sayısı", n_trades)
-                    c2_2.metric("Başlangıç Sermaye", f"${initial_balance:,.0f}")
+                    c2_2.metric("Başlangıç Sermaye", f"{initial_balance:,.0f} {_bot_ccy}")
 
                     # Equity eğrisi grafiği
                     import plotly.graph_objects as go
@@ -1579,7 +1892,7 @@ elif mode == "🤖 Otomatik Al-Sat & Paper Trading (Bot)":
                     fig_eq.add_trace(go.Scatter(
                         x=eq_series.index, y=eq_series.values,
                         mode='lines', name='Strateji',
-                        line=dict(color='#00d4ff', width=2)
+                        line=dict(color='#D9A441', width=2)
                     ))
                     # Buy & Hold referans çizgisi
                     bah_vals = df_sim['Close'] / df_sim['Close'].iloc[0] * initial_balance
@@ -1590,25 +1903,28 @@ elif mode == "🤖 Otomatik Al-Sat & Paper Trading (Bot)":
                     ))
                     fig_eq.update_layout(
                         title=f"{final_ticker_sim} — {selected_strategy}",
-                        xaxis_title="Tarih", yaxis_title="Portföy Değeri ($)",
+                        xaxis_title="Tarih", yaxis_title=f"Portföy Değeri ({_bot_ccy})",
                         paper_bgcolor="#0e1117", plot_bgcolor="#0e1117",
-                        font=dict(color="#e0e0e0"),
+                        font=dict(color="#D1D4DC"),
                         legend=dict(orientation="h", yanchor="bottom", y=1.02),
                         height=350
                     )
-                    st.plotly_chart(fig_eq, use_container_width=True)
+                    show_fig(fig_eq)
 
                     # İşlem defteri
-                    with st.expander("📋 Detaylı İşlem Defteri", expanded=False):
+                    with st.expander("Detaylı İşlem Defteri", expanded=False):
                         if trade_log:
-                            st.dataframe(pd.DataFrame(trade_log), use_container_width=True)
+                            st.dataframe(pd.DataFrame(trade_log), width="stretch")
                         else:
                             st.warning("Bu dönemde hiç işlem sinyali üretilmedi.")
 
                     # ── Quantstats Tarzı Detaylı Rapor ───────────────────────
-                    with st.expander("📊 Detaylı Performans Raporu", expanded=False):
+                    with st.expander("Detaylı Performans Raporu", expanded=False):
                         try:
                             eq_s  = eq_series.dropna()
+                            if _eq_override is not None:
+                                # Intraday seriyi günlük kapanışa indir; yıllıklandırma günlük getiriyle yapılır
+                                eq_s = eq_s.resample("D").last().dropna()
                             rets  = eq_s.pct_change().dropna()
                             if len(rets) > 5:
                                 import plotly.graph_objects as go
@@ -1623,10 +1939,10 @@ elif mode == "🤖 Otomatik Al-Sat & Paper Trading (Bot)":
                                 ay_sirasi = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]
                                 pivot = pivot.reindex(columns=[a for a in ay_sirasi if a in pivot.columns])
 
-                                st.markdown("##### 📅 Aylık Getiri Tablosu (%)")
+                                st.markdown("##### Aylık Getiri Tablosu (%)")
                                 st.dataframe(
                                     pivot.style.background_gradient(cmap="RdYlGn", axis=None).format("{:.1f}%", na_rep="-"),
-                                    use_container_width=True
+                                    width="stretch"
                                 )
 
                                 # Gelişmiş metrikler
@@ -1640,11 +1956,14 @@ elif mode == "🤖 Otomatik Al-Sat & Paper Trading (Bot)":
                                 dd_s     = (eq_s - roll_max) / roll_max * 100
                                 max_dd   = dd_s.min()
                                 calmar   = ann_ret / abs(max_dd / 100) if max_dd != 0 else 0
-                                win_rate = (rets > 0).sum() / len(rets) * 100
+                                if len(rets) == 0:
+                                    win_rate = 0
+                                else:
+                                    win_rate = (rets > 0).sum() / len(rets) * 100
                                 best_day = rets.max() * 100
                                 worst_day= rets.min() * 100
 
-                                st.markdown("##### 📈 Gelişmiş Risk Metrikleri")
+                                st.markdown("##### Gelişmiş Risk Metrikleri")
                                 rm1, rm2, rm3, rm4 = st.columns(4)
                                 rm1.metric("Yıllık Getiri",  f"%{ann_ret*100:.1f}")
                                 rm2.metric("Sharpe Oranı",   f"{sharpe:.2f}",  help="2+ mükemmel, 1+ iyi, 0+ kabul edilebilir")
@@ -1662,43 +1981,18 @@ elif mode == "🤖 Otomatik Al-Sat & Paper Trading (Bot)":
                                 fig_dd.add_trace(go.Scatter(
                                     x=dd_s.index, y=dd_s.values,
                                     fill="tozeroy", mode="lines",
-                                    line=dict(color="#e74c3c", width=1),
+                                    line=dict(color="#EF5350", width=1),
                                     fillcolor="rgba(231,76,60,0.2)",
                                     name="Drawdown"
                                 ))
                                 fig_dd.update_layout(
                                     title="Drawdown Eğrisi (%)", xaxis_title="Tarih", yaxis_title="DD %",
                                     paper_bgcolor="#0e1117", plot_bgcolor="#0e1117",
-                                    font=dict(color="#e0e0e0"), height=220
+                                    font=dict(color="#D1D4DC"), height=220
                                 )
-                                st.plotly_chart(fig_dd, use_container_width=True)
+                                show_fig(fig_dd)
                         except Exception as qe:
                             st.warning(f"Rapor üretilemedi: {qe}")
-
-                    # ── Telegram Bildirim ─────────────────────────────────────
-                    tg_token = st.session_state.get("tg_bot_token", "")
-                    tg_chat  = st.session_state.get("tg_chat_id", "")
-                    if tg_token and tg_chat and trade_log:
-                        last_trade = trade_log[-1]
-                        if "AL" in last_trade["İşlem"] or "SAT" in last_trade["İşlem"]:
-                            try:
-                                import requests as _req
-                                msg = (
-                                    f"🤖 *Hisse Avcısı Bot Bildirimi*\n"
-                                    f"Sembol: `{final_ticker_sim}`\n"
-                                    f"İşlem: {last_trade['İşlem']}\n"
-                                    f"Fiyat: {last_trade['Fiyat']}\n"
-                                    f"Tarih: {last_trade['Tarih']}\n"
-                                    f"Strateji: {selected_strategy}"
-                                )
-                                _req.post(
-                                    f"https://api.telegram.org/bot{tg_token}/sendMessage",
-                                    json={"chat_id": tg_chat, "text": msg, "parse_mode": "Markdown"},
-                                    timeout=5
-                                )
-                                st.toast("📱 Telegram bildirimi gönderildi!", icon="✅")
-                            except Exception as te:
-                                st.caption(f"Telegram bildirimi gönderilemedi: {te}")
 
                 except Exception as e:
                     st.error(f"Bot Hatası: {e}")
@@ -1714,8 +2008,8 @@ elif mode == "🤖 Otomatik Al-Sat & Paper Trading (Bot)":
 
             crypto_ticker = st.text_input("Kripto Çifti (Örn: BTC/USDT, ETH/USDT, XRP/USDT)", "BTC/USDT", key="crypto_ticker").upper()
 
-            if st.button("🚀 Miktarı ve Defteri Canlı Çek", type="primary"):
-                with st.spinner(f"Binance üzerinden {crypto_ticker} defteri ve anlık tick'i alınıyor..."):
+            if st.button("Miktarı ve Defteri Canlı Çek", type="primary"):
+                with st.spinner(f"Binance üzerinden {crypto_ticker} defteri ve anlık tick'i alınıyor…"):
                     ticker   = exchange.fetch_ticker(crypto_ticker)
                     order_book = exchange.fetch_order_book(crypto_ticker, limit=7)
 
@@ -1728,67 +2022,44 @@ elif mode == "🤖 Otomatik Al-Sat & Paper Trading (Bot)":
                     st.subheader("Binance Canlı Sipariş Defteri (Order Book)")
                     o1, o2 = st.columns(2)
                     with o1:
-                        st.markdown("##### 🟢 Bekleyen Alış Emirleri (Bids)")
+                        st.markdown("##### Bekleyen Alış Emirleri (Bids)")
                         for bid in order_book['bids']:
                             st.success(f"Fiyat: **${bid[0]:.4f}** | Miktar: {bid[1]:.4f}")
                     with o2:
-                        st.markdown("##### 🔴 Bekleyen Satış Emirleri (Asks)")
+                        st.markdown("##### Bekleyen Satış Emirleri (Asks)")
                         for ask in order_book['asks']:
                             st.error(f"Fiyat: **${ask[0]:.4f}** | Miktar: {ask[1]:.4f}")
 
-                    st.info("💡 **Gelişmiş Fikir:** CCXT kütüphanesi sisteme entegre edildiği için ilerleyen aşamada kendi API Anahtarlarınızı girerek, yandaki simülasyon botunun ürettiği Al/Sat kararlarını burası üzerinden doğrudan Binance hesabınıza gönderen otomatik bir tüccar (trader) oluşturabilirsiniz!")
+                    st.info("**Gelişmiş Fikir:** CCXT kütüphanesi sisteme entegre edildiği için ilerleyen aşamada kendi API Anahtarlarınızı girerek, yandaki simülasyon botunun ürettiği Al/Sat kararlarını burası üzerinden doğrudan Binance hesabınıza gönderen otomatik bir tüccar (trader) oluşturabilirsiniz!")
 
         except ImportError:
             st.error("ccxt kütüphanesi bulunamadı! Lütfen sistemi 'BASLAT.bat' üzerinden tekrar başlattığınızdan emin olun.")
         except Exception as e:
             st.error(f"CCXT Bağlantı Hatası: Borsa geçici olarak yanıt vermiyor olabilir veya sembol yanlış. Detay: {str(e)}")
 
-elif mode == "🧠 Quant-AI Sinyal Motoru":
+elif mode == "Quant-AI Sinyal Motoru":
 
-    # ── CSS Overrides for premium signal cards ─────────────────────────────
-    st.markdown("""
-    <style>
-    .quant-badge {
-        display: flex; align-items: center; justify-content: center;
-        border-radius: 16px; padding: 18px 32px; font-size: 2.4rem;
-        font-weight: 900; letter-spacing: 4px; margin-bottom: 8px;
-        box-shadow: 0 0 40px rgba(0,0,0,0.45);
-    }
-    .quant-buy  { background: linear-gradient(135deg,#0d6e3f,#1a9e5c); color:#e0ffe8; }
-    .quant-sell { background: linear-gradient(135deg,#6e0d0d,#c0392b); color:#ffe0e0; }
-    .quant-hold { background: linear-gradient(135deg,#3a3d4a,#5a5e70); color:#e8e8f0; }
-    .quant-card {
-        background: #1a1d2e; border-radius: 12px; padding: 14px 18px;
-        border: 1px solid #2d3153; margin-bottom: 8px;
-    }
-    .quant-label { font-size:0.75rem; color:#8892b0; text-transform:uppercase; letter-spacing:1px; }
-    .quant-value { font-size:1.15rem; font-weight:700; color:#ccd6f6; }
-    .vote-bull { color:#2ecc71; font-weight:700; }
-    .vote-bear { color:#e74c3c; font-weight:700; }
-    .vote-neut { color:#95a5a6; }
-    </style>
-    """, unsafe_allow_html=True)
 
-    st.header("🧠 Quant-AI Sinyal Motoru")
+    st.header("Quant-AI Sinyal Motoru")
     st.markdown(
         """Akademik yöntemler **(Kakushadze & Serur – 151 Trading Strategies)** üzerine inşa edilmiş 
-        beş kantitatif strateji modülü paralel olarak hesaplanır ve tek bir **konsensüs sinyal**e dönüştürülür.
+        12 kantitatif strateji modülü paralel olarak hesaplanır ve tek bir **konsensüs sinyal**e dönüştürülür.
         Sezgiye değil **matematiksel modellere** dayanır."""
     )
 
     # ── Sidebar controls ───────────────────────────────────────────────────
     st.sidebar.markdown("---")
-    st.sidebar.subheader("⚙️ Analiz Parametreleri")
+    st.sidebar.subheader("Analiz Parametreleri")
     qai_ticker = st.sidebar.text_input(
         "Hisse / Kripto Sembolü", "AAPL",
         help="Örn: AAPL, BTC-USD, THYAO, SPY",
         key="qai_ticker"
     ).upper()
     qai_sentiment_toggle = st.sidebar.toggle(
-        "📰 FinBERT Haber Duygusu (yavaş)", value=False,
+        "FinBERT Haber Duygusu (yavaş)", value=False,
         help="Açık iken gerçek haber analizi yapılır. Kapalı iken nötr kabul edilir."
     )
-    qai_btn = st.sidebar.button("🚀 Sinyal Üret", type="primary", key="qai_analyze_btn")
+    qai_btn = st.sidebar.button("Sinyal Üret", type="primary", key="qai_analyze_btn")
 
     if qai_btn:
         st.session_state["qai_run"] = True
@@ -1802,18 +2073,18 @@ elif mode == "🧠 Quant-AI Sinyal Motoru":
             import json
 
             # ── Data loading ────────────────────────────────────────────
-            with st.spinner(f"📡 {_ticker} için piyasa verisi yükleniyor..."):
-                _df, _final_ticker = fetch_data(_ticker, period="2y")
+            with st.spinner(f"{_ticker} için piyasa verisi yükleniyor…"):
+                _df, _final_ticker = safe_fetch(_ticker, "2y")
                 _df = calculate_technical_indicators(_df)
 
             # ── Sentiment (optional) ────────────────────────────────────
             _sentiment_score = 0.0
             if qai_sentiment_toggle:
-                with st.spinner("📰 FinBERT haber analizi yapılıyor..."):
+                with st.spinner("FinBERT haber analizi yapılıyor…"):
                     _sentiment_score, _ = get_finbert_sentiment(_final_ticker)
 
             # ── Run engine ──────────────────────────────────────────────
-            with st.spinner("🧮 Beş strateji modülü hesaplanıyor..."):
+            with st.spinner("12 strateji modülü hesaplanıyor…"):
                 result = run_quant_ai_analysis(_df, _sentiment_score)
 
             _signal     = result["consensus_signal"]
@@ -1831,16 +2102,15 @@ elif mode == "🧠 Quant-AI Sinyal Motoru":
             # 1. CONSENSUS SIGNAL BADGE
             # ═══════════════════════════════════════════════════════════
             badge_class = {"BUY": "quant-buy", "SELL": "quant-sell", "HOLD": "quant-hold"}.get(_signal, "quant-hold")
-            badge_emoji = {"BUY": "📈", "SELL": "📉", "HOLD": "⏸️"}.get(_signal, "⏸️")
             badge_tr    = {"BUY": "AL", "SELL": "SAT", "HOLD": "BEKLE"}.get(_signal, "BEKLE")
 
             st.markdown(f"""
             <div class='quant-badge {badge_class}'>
-                {badge_emoji}&nbsp;&nbsp;{badge_tr}&nbsp;({_signal})
+                {badge_tr}&nbsp;({_signal})
             </div>
-            <p style='text-align:center;color:#8892b0;font-size:0.85rem;margin-top:4px;'>
-                Analiz edilen sembol: <strong style='color:#ccd6f6'>{_final_ticker}</strong> &nbsp;|&nbsp;
-                Güncel fiyat: <strong style='color:#ccd6f6'>{_price:,.4f}</strong>
+            <p style='text-align:center;color:#8B93A1;font-size:0.85rem;margin-top:4px;'>
+                Analiz edilen sembol: <strong style='color:#D1D4DC'>{esc(_final_ticker)}</strong> &nbsp;|&nbsp;
+                Güncel fiyat: <strong style='color:#D1D4DC'>{_price:,.4f}</strong>
             </p>
             """, unsafe_allow_html=True)
 
@@ -1850,17 +2120,19 @@ elif mode == "🧠 Quant-AI Sinyal Motoru":
             # 2. TOP METRICS ROW
             # ═══════════════════════════════════════════════════════════
             m1, m2, m3, m4 = st.columns(4)
-            m1.metric("🎯 Güven Skoru",     f"%{_conf}")
-            m2.metric("🌍 Piyasa Rejimi",   _regime)
-            m3.metric("🏆 Birincil Strateji", _primary[:32] + ("..." if len(_primary) > 32 else ""))
-            m4.metric("📰 Haber Duygusu",   _breakdown["sentiment"])
+            m1.metric("Uzlaşı Skoru",    f"%{_conf}",
+                      help="Stratejilerin kaçının aynı yönde oy verdiğini gösterir; olasılık değildir. "
+                           "Stratejiler aynı fiyat verisinden türediği için uzlaşı olduğundan güçlü görünebilir.")
+            m2.metric("Piyasa Rejimi",   _regime)
+            m3.metric("Birincil Strateji", _primary[:32] + ("..." if len(_primary) > 32 else ""))
+            m4.metric("Haber Duygusu",   _breakdown["sentiment"])
 
             # Confidence bar
-            bar_color = "#2ecc71" if _signal == "BUY" else "#e74c3c" if _signal == "SELL" else "#7f8c8d"
+            bar_color = "#26A69A" if _signal == "BUY" else "#EF5350" if _signal == "SELL" else "#8B93A1"
             st.markdown(f"""
-            <div style='background:#1a1d2e;border-radius:8px;padding:4px 8px;margin-bottom:6px;'>
-                <div style='font-size:0.72rem;color:#8892b0;'>GÜVEN / CONFLUENCE SKORU</div>
-                <div style='background:#2d3153;border-radius:6px;height:18px;overflow:hidden;'>
+            <div style='background:#161A22;border-radius:8px;padding:4px 8px;margin-bottom:6px;'>
+                <div style='font-size:0.72rem;color:#8B93A1;'>UZLAŞI SKORU (OLASILIK DEĞİLDİR)</div>
+                <div style='background:#262B36;border-radius:6px;height:18px;overflow:hidden;'>
                     <div style='background:{bar_color};width:{_conf}%;height:100%;border-radius:6px;
                                 transition:width 1s ease;display:flex;align-items:center;
                                 padding-left:8px;font-size:0.72rem;color:#fff;font-weight:700;'>
@@ -1870,13 +2142,13 @@ elif mode == "🧠 Quant-AI Sinyal Motoru":
             </div>
             """, unsafe_allow_html=True)
 
-            st.info(f"💬 **Analiz Özeti:** {_summary}")
+            st.info(f"**Analiz Özeti:** {_summary}")
             st.divider()
 
             # ═══════════════════════════════════════════════════════════
             # 3. STRATEGY BREAKDOWN  (5 modules)
             # ═══════════════════════════════════════════════════════════
-            st.subheader("📊 Strateji Modülü Döküm Paneli")
+            st.subheader("Strateji Modülü Döküm Paneli")
             st.caption("Her modül bağımsız akademik formülle hesaplanır, ardından birleştirilir.")
 
             # Helper to render vote badge
@@ -1897,9 +2169,9 @@ elif mode == "🧠 Quant-AI Sinyal Motoru":
             with col_s1:
                 st.markdown(f"""
                 <div class='quant-card'>
-                    <div class='quant-label'>📖 §3.1 — Fiyat Momentumu</div>
-                    <div class='quant-value' style='margin:6px 0;'>{_votes.get('momentum','?'):+d} soy &nbsp;&nbsp;{_vote_badge(_votes.get('momentum',0))}</div>
-                    <table style='width:100%;font-size:0.82rem;color:#a8b2d8;'>
+                    <div class='quant-label'>§3.1 — Fiyat Momentumu</div>
+                    <div class='quant-value' style='margin:6px 0;'>{int(_votes.get('momentum', 0) or 0):+d} oy &nbsp;&nbsp;{_vote_badge(_votes.get('momentum',0))}</div>
+                    <table style='width:100%;font-size:0.82rem;color:#A3AAB8;'>
                         <tr><td>Kümülatif Getiri</td><td align='right'><b>%{_mom_d.get('cumulative_return_pct', 0):+.2f}</b></td></tr>
                         <tr><td>Risk-Adj. Getiri</td><td align='right'><b>{_mom_d.get('risk_adjusted_return', 0):+.3f}</b></td></tr>
                         <tr><td>Aylık Volatilite</td><td align='right'><b>%{_mom_d.get('monthly_volatility_pct', 0):.2f}</b></td></tr>
@@ -1911,9 +2183,9 @@ elif mode == "🧠 Quant-AI Sinyal Motoru":
             with col_s2:
                 st.markdown(f"""
                 <div class='quant-card'>
-                    <div class='quant-label'>📖 §3.12/3.13 — İkili & Üçlü Hareketli Ortalama</div>
-                    <div class='quant-value' style='margin:6px 0;'>{_votes.get('moving_avg','?'):+d} soy &nbsp;&nbsp;{_vote_badge(_votes.get('moving_avg',0))}</div>
-                    <table style='width:100%;font-size:0.82rem;color:#a8b2d8;'>
+                    <div class='quant-label'>§3.12/3.13 — İkili & Üçlü Hareketli Ortalama</div>
+                    <div class='quant-value' style='margin:6px 0;'>{int(_votes.get('moving_avg', 0) or 0):+d} oy &nbsp;&nbsp;{_vote_badge(_votes.get('moving_avg',0))}</div>
+                    <table style='width:100%;font-size:0.82rem;color:#A3AAB8;'>
                         <tr><td>SMA-5</td>  <td align='right'><b>{_ma_d.get('sma5', 0):.4f}</b></td></tr>
                         <tr><td>SMA-20</td> <td align='right'><b>{_ma_d.get('sma20', 0):.4f}</b></td></tr>
                         <tr><td>SMA-50</td> <td align='right'><b>{_ma_d.get('sma50', 0):.4f}</b></td></tr>
@@ -1929,12 +2201,12 @@ elif mode == "🧠 Quant-AI Sinyal Motoru":
             with col_s3:
                 st.markdown(f"""
                 <div class='quant-card'>
-                    <div class='quant-label'>📖 §3.14 — Pivot Destek &amp; Direnç</div>
-                    <div class='quant-value' style='margin:6px 0;'>{_votes.get('pivot','?'):+d} soy &nbsp;&nbsp;{_vote_badge(_votes.get('pivot',0))}</div>
-                    <table style='width:100%;font-size:0.82rem;color:#a8b2d8;'>
+                    <div class='quant-label'>§3.14 — Pivot Destek &amp; Direnç</div>
+                    <div class='quant-value' style='margin:6px 0;'>{int(_votes.get('pivot', 0) or 0):+d} oy &nbsp;&nbsp;{_vote_badge(_votes.get('pivot',0))}</div>
+                    <table style='width:100%;font-size:0.82rem;color:#A3AAB8;'>
                         <tr><td>Pivot Merkez (C)</td><td align='right'><b>{_pivot_d.get('pivot_centre', 0):.4f}</b></td></tr>
-                        <tr><td>Direnç (R)</td>      <td align='right'><b style='color:#e74c3c'>{_pivot_d.get('resistance', 0):.4f}</b></td></tr>
-                        <tr><td>Destek (S)</td>      <td align='right'><b style='color:#2ecc71'>{_pivot_d.get('support', 0):.4f}</b></td></tr>
+                        <tr><td>Direnç (R)</td>      <td align='right'><b style='color:#EF5350'>{_pivot_d.get('resistance', 0):.4f}</b></td></tr>
+                        <tr><td>Destek (S)</td>      <td align='right'><b style='color:#26A69A'>{_pivot_d.get('support', 0):.4f}</b></td></tr>
                         <tr><td>Bar Genişliği</td>   <td align='right'>%{_pivot_d.get('band_pct', 0):.2f}</td></tr>
                     </table>
                 </div>
@@ -1943,11 +2215,11 @@ elif mode == "🧠 Quant-AI Sinyal Motoru":
             with col_s4:
                 st.markdown(f"""
                 <div class='quant-card'>
-                    <div class='quant-label'>📖 §3.15 — Donchian Kanal Kırılımı</div>
-                    <div class='quant-value' style='margin:6px 0;'>{_votes.get('donchian','?'):+d} soy &nbsp;&nbsp;{_vote_badge(_votes.get('donchian',0))}</div>
-                    <table style='width:100%;font-size:0.82rem;color:#a8b2d8;'>
-                        <tr><td>Üst Bant (B_up)</td>    <td align='right'><b style='color:#e74c3c'>{_don_d.get('donchian_upper', 0):.4f}</b></td></tr>
-                        <tr><td>Alt Bant (B_down)</td>  <td align='right'><b style='color:#2ecc71'>{_don_d.get('donchian_lower', 0):.4f}</b></td></tr>
+                    <div class='quant-label'>§3.15 — Donchian Kanal Kırılımı</div>
+                    <div class='quant-value' style='margin:6px 0;'>{int(_votes.get('donchian', 0) or 0):+d} oy &nbsp;&nbsp;{_vote_badge(_votes.get('donchian',0))}</div>
+                    <table style='width:100%;font-size:0.82rem;color:#A3AAB8;'>
+                        <tr><td>Üst Bant (B_up)</td>    <td align='right'><b style='color:#EF5350'>{_don_d.get('donchian_upper', 0):.4f}</b></td></tr>
+                        <tr><td>Alt Bant (B_down)</td>  <td align='right'><b style='color:#26A69A'>{_don_d.get('donchian_lower', 0):.4f}</b></td></tr>
                         <tr><td>Kanal Genişliği</td>    <td align='right'>%{_don_d.get('channel_width_pct', 0):.2f}</td></tr>
                         <tr><td>Fiyat Konumu</td>       <td align='right'>%{_don_d.get('price_position_pct', 50):.1f} (kanalda)</td></tr>
                         <tr><td>Periyot</td>            <td align='right'>{_don_d.get('channel_period', 20)} gün</td></tr>
@@ -1958,13 +2230,13 @@ elif mode == "🧠 Quant-AI Sinyal Motoru":
             # --- Row 3: Sentiment full width ---
             st.markdown(f"""
             <div class='quant-card'>
-                <div class='quant-label'>📖 §18.3 — Naïve Bayes Haber Duygusu (FinBERT NLP)</div>
-                <div class='quant-value' style='margin:6px 0;'>{_votes.get('sentiment','?'):+d} soy &nbsp;&nbsp;{_vote_badge(_votes.get('sentiment',0))}
-                    &nbsp;&nbsp;<span style='color:#a8b2d8;font-size:0.9rem;font-weight:400;'>Ham Skor: {_sent_d.get('raw_score', 0):+.4f}</span>
+                <div class='quant-label'>§18.3 — Naïve Bayes Haber Duygusu (FinBERT NLP)</div>
+                <div class='quant-value' style='margin:6px 0;'>{int(_votes.get('sentiment', 0) or 0):+d} oy &nbsp;&nbsp;{_vote_badge(_votes.get('sentiment',0))}
+                    &nbsp;&nbsp;<span style='color:#A3AAB8;font-size:0.9rem;font-weight:400;'>Ham Skor: {_sent_d.get('raw_score', 0):+.4f}</span>
                 </div>
-                <div style='font-size:0.88rem;color:#8892b0;'>
+                <div style='font-size:0.88rem;color:#8B93A1;'>
                     FinBERT (ProsusAI/finbert) ile analiz edilen güncel haber başlıklarının duygu ağırlıklı ortalaması.
-                    {'Duygu analizi bu çalışmada devre dışı bırakıldı (sidebar geçişi ile açın).' if not qai_sentiment_toggle else f'Tespit edilen duygu: <strong style="color:#ccd6f6">{_sent_d.get("label")}</strong>'}
+                    {'Duygu analizi bu çalışmada devre dışı bırakıldı (sidebar geçişi ile açın).' if not qai_sentiment_toggle else f'Tespit edilen duygu: <strong style="color:#D1D4DC">{_sent_d.get("label")}</strong>'}
                 </div>
             </div>
             """, unsafe_allow_html=True)
@@ -1974,16 +2246,16 @@ elif mode == "🧠 Quant-AI Sinyal Motoru":
             # ═══════════════════════════════════════════════════════════
             # 4. VOTE SCOREBOARD
             # ═══════════════════════════════════════════════════════════
-            st.subheader("🗳️ Oy Sayım Tablosu")
+            st.subheader("Oy Sayım Tablosu")
             _tb = _votes.get("total_bull", 0)
             _ts = _votes.get("total_bear", 0)
             _tn = _votes.get("total_neutral", 0)
             _total_strategies = _tb + _ts + _tn  # dinamik toplam (şu an 12)
 
             vc1, vc2, vc3 = st.columns(3)
-            vc1.metric("🟢 Yükseliş Oyu", f"{_tb} / {_total_strategies}")
-            vc2.metric("🔴 Düşüş Oyu",   f"{_ts} / {_total_strategies}")
-            vc3.metric("⚪ Nötr Oy",      f"{_tn} / {_total_strategies}")
+            vc1.metric("Yükseliş Oyu", f"{_tb} / {_total_strategies}")
+            vc2.metric("Düşüş Oyu",   f"{_ts} / {_total_strategies}")
+            vc3.metric("Nötr Oy",      f"{_tn} / {_total_strategies}")
 
             # Visual scoreboard table
             _strategy_rows = [
@@ -2001,16 +2273,16 @@ elif mode == "🧠 Quant-AI Sinyal Motoru":
                 ("Bollinger Hunter v5.7", "BBH-v5.7",  _votes.get("bbhunter", 0)),
             ]
             _arrows = {1: "▲ Yukarı", -1: "▼ Aşağı", 0: "━ Nötr"}
-            _colors = {1: "#2ecc71",  -1: "#e74c3c",  0: "#7f8c8d"}
+            _colors = {1: "#26A69A",  -1: "#EF5350",  0: "#8B93A1"}
 
             table_html = "<table style='width:100%;border-collapse:collapse;'>"
-            table_html += "<tr style='border-bottom:1px solid #2d3153;'><th style='text-align:left;color:#8892b0;padding:6px;'>Strateji</th><th style='color:#8892b0;'>Referans</th><th style='color:#8892b0;'>Sinyal</th></tr>"
+            table_html += "<tr style='border-bottom:1px solid #262B36;'><th style='text-align:left;color:#8B93A1;padding:6px;'>Strateji</th><th style='color:#8B93A1;'>Referans</th><th style='color:#8B93A1;'>Sinyal</th></tr>"
             for name, ref, vote in _strategy_rows:
                 color = _colors[vote]
                 label = _arrows[vote]
-                table_html += (f"<tr style='border-bottom:1px solid #1a1d2e;'>"
-                               f"<td style='padding:7px 6px;color:#ccd6f6;'>{name}</td>"
-                               f"<td style='text-align:center;color:#8892b0;font-size:0.8rem;'>{ref}</td>"
+                table_html += (f"<tr style='border-bottom:1px solid #161A22;'>"
+                               f"<td style='padding:7px 6px;color:#D1D4DC;'>{name}</td>"
+                               f"<td style='text-align:center;color:#8B93A1;font-size:0.8rem;'>{ref}</td>"
                                f"<td style='text-align:center;color:{color};font-weight:700;'>{label}</td></tr>")
             table_html += "</table>"
             st.markdown(table_html, unsafe_allow_html=True)
@@ -2020,21 +2292,21 @@ elif mode == "🧠 Quant-AI Sinyal Motoru":
             # ═══════════════════════════════════════════════════════════
             # 5. RISK MANAGEMENT PANEL
             # ═══════════════════════════════════════════════════════════
-            st.subheader("🛡️ Risk Yönetimi Paneli")
+            st.subheader("Risk Yönetimi Paneli")
             r1, r2, r3, r4 = st.columns(4)
-            r1.metric("📉 Stop-Loss",     f"{_risk['suggested_stop_loss']:,.4f}")
-            r2.metric("🎯 Take-Profit",   f"{_risk['suggested_take_profit']:,.4f}")
-            r3.metric("⚖️ Risk/Ödül",     _risk["risk_reward_ratio"])
-            r4.metric("🚦 Risk Seviyesi", _risk["risk_level"])
+            r1.metric("Stop-Loss",     f"{_risk['suggested_stop_loss']:,.4f}")
+            r2.metric("Take-Profit",   f"{_risk['suggested_take_profit']:,.4f}")
+            r3.metric("Risk/Ödül",     _risk["risk_reward_ratio"])
+            r4.metric("Risk Seviyesi", _risk["risk_level"])
 
             # Contextual ATR note
             _atr_pct = _detail.get("atr_pct", 0)
             if _atr_pct > 3.0:
-                st.error(f"⚠️ Piyasa **çok oynak** (ATR = %{_atr_pct:.2f}). Stop-Loss seviyeleri slipaj riskine karşı geniş tutulmuştur.")
+                st.error(f"Piyasa **çok oynak** (ATR = %{_atr_pct:.2f}). Stop-Loss seviyeleri slipaj riskine karşı geniş tutulmuştur.")
             elif _atr_pct > 1.5:
-                st.warning(f"💛 Orta oynaklık (ATR = %{_atr_pct:.2f}). Pozisyon büyüklüğünüzü buna göre sınırlayın.")
+                st.warning(f"Orta oynaklık (ATR = %{_atr_pct:.2f}). Pozisyon büyüklüğünüzü buna göre sınırlayın.")
             else:
-                st.success(f"✅ Düşük oynaklık (ATR = %{_atr_pct:.2f}). Stop-Loss seviyelerine güvenle yaklaşılabilir.")
+                st.success(f"Düşük oynaklık (ATR = %{_atr_pct:.2f}). Stop-Loss seviyelerine güvenle yaklaşılabilir.")
 
             st.divider()
 
@@ -2042,7 +2314,7 @@ elif mode == "🧠 Quant-AI Sinyal Motoru":
             # 6. RAW JSON OUTPUT (developer panel)
             # ═══════════════════════════════════════════════════════════
             import json as _json
-            with st.expander("🔧 Ham JSON Çıktısı (Geliştiriciler İçin)"):
+            with st.expander("Ham JSON Çıktısı (Geliştiriciler İçin)"):
                 _export = {k: v for k, v in result.items() if k != "_detail"}
                 st.code(_json.dumps(_export, indent=2, ensure_ascii=False), language="json")
 
@@ -2052,48 +2324,25 @@ elif mode == "🧠 Quant-AI Sinyal Motoru":
             st.code(traceback.format_exc())
 
 # ══════════════════════════════════════════════════════════════════════════════
-# 📈  BACKTEST SİMÜLATÖRÜ
+#  BACKTEST SİMÜLATÖRÜ
 # quant_ai_engine sinyallerini geçmiş veri üzerinde simüle eder
 # Look-ahead bias yok | Komisyon dahil | Equity Curve görselleştirme
 # ══════════════════════════════════════════════════════════════════════════════
-elif mode == "📈 Backtest Simülatörü":
+elif mode == "Backtest Simülatörü":
 
-    # ── CSS: Premium dark kart stili ─────────────────────────────────────────
-    st.markdown("""
-    <style>
-    .bt-card {
-        background: linear-gradient(135deg, #1a1d2e 0%, #16192a 100%);
-        border: 1px solid #2d3153; border-radius: 14px;
-        padding: 18px 22px; margin-bottom: 10px;
-    }
-    .bt-label { font-size:0.72rem; color:#8892b0; letter-spacing:1px;
-                text-transform:uppercase; margin-bottom:4px; }
-    .bt-val-pos { font-size:1.6rem; font-weight:800; color:#2ecc71; }
-    .bt-val-neg { font-size:1.6rem; font-weight:800; color:#e74c3c; }
-    .bt-val-neu { font-size:1.6rem; font-weight:800; color:#ccd6f6; }
-    .bt-sub     { font-size:0.78rem; color:#8892b0; margin-top:2px; }
-    .bt-badge-buy  { display:inline-block; background:#0d3d23; color:#2ecc71;
-                     border:1px solid #2ecc71; border-radius:6px;
-                     padding:1px 8px; font-size:0.72rem; font-weight:700; }
-    .bt-badge-sell { display:inline-block; background:#3d0d0d; color:#e74c3c;
-                     border:1px solid #e74c3c; border-radius:6px;
-                     padding:1px 8px; font-size:0.72rem; font-weight:700; }
-    .bt-badge-hold { display:inline-block; background:#2a2d3a; color:#8892b0;
-                     border:1px solid #4a4d5a; border-radius:6px;
-                     padding:1px 8px; font-size:0.72rem; font-weight:700; }
-    </style>
-    """, unsafe_allow_html=True)
 
-    st.header("📈 Backtest Simülatörü")
+    st.header("Backtest Simülatörü")
     st.markdown(
-        """**Quant-AI Sinyal Motoru**'nun 5 akademik strateji sinyalini gerçek geçmiş veri 
-        üzerinde simüle eder. **Look-ahead bias yok** — sinyal t günü kapanışından üretilir, 
-        işlem t+1 gününün **açılış fiyatından** gerçekleşir. Komisyon her alım ve satımda ayrı uygulanır."""
+        """Quant-AI'dan türetilmiş **8 kural tabanlı stratejinin** (momentum, MA, pivot, Donchian, ASO,
+        Bollinger+RSI, MACD+EMA; haber duygusu geçmişte nötr) oy birliğini gerçek geçmiş veri üzerinde simüle eder.
+        En az **4/8 oy** ile AL/SAT sinyali oluşur. Sinyal t günü kapanışından üretilir, işlem t+1 gününün
+        **açılış fiyatından** gerçekleşir; komisyon ve ATR tabanlı kayma her alım ve satımda ayrı uygulanır.
+        Not: Canlı Quant-AI motoru 12 strateji ve 6/12 eşiği kullanır; bu test birebir aynısı değildir."""
     )
 
     # ── Sidebar: Backtest Parametreleri ──────────────────────────────────────
     st.sidebar.markdown("---")
-    st.sidebar.subheader("⚙️ Backtest Parametreleri")
+    st.sidebar.subheader("Backtest Parametreleri")
 
     bt_ticker = st.sidebar.text_input(
         "Hisse / Kripto Sembolü", "AAPL",
@@ -2110,7 +2359,7 @@ elif mode == "📈 Backtest Simülatörü":
     )
 
     bt_capital = st.sidebar.number_input(
-        "Başlangıç Sermayesi ($)",
+        "Başlangıç Sermayesi",
         min_value=100.0, max_value=10_000_000.0,
         value=10_000.0, step=1000.0,
         format="%.2f",
@@ -2134,7 +2383,7 @@ elif mode == "📈 Backtest Simülatörü":
     )
 
     bt_start_btn = st.sidebar.button(
-        "🚀 Backtest'i Başlat", type="primary", key="bt_start_btn"
+        "Backtest'i Başlat", type="primary", key="bt_start_btn"
     )
 
     if bt_start_btn:
@@ -2160,25 +2409,26 @@ elif mode == "📈 Backtest Simülatörü":
             from backtest_engine import BacktestEngine
 
             # Aşamalı progress bar
-            prog = st.progress(0, text="📡 Piyasa verisi indiriliyor...")
+            prog = st.progress(0, text="Piyasa verisi indiriliyor…")
 
-            with st.spinner(f"📡 {_ticker} için {_period} veri çekiliyor..."):
-                _bt_df, _bt_ticker = fetch_data(_ticker, period=_period)
+            with st.spinner(f"{_ticker} için {_period} veri çekiliyor…"):
+                _bt_df, _bt_ticker = safe_fetch(_ticker, _period)
                 _bt_df = calculate_technical_indicators(_bt_df)
-            prog.progress(35, text="🧮 Teknik göstergeler hesaplandı...")
+            _bt_ccy = currency_label(_bt_ticker)
+            prog.progress(35, text="Teknik göstergeler hesaplandı…")
 
-            with st.spinner("⚙️ Vektörel sinyaller üretiliyor (look-ahead bias yok)..."):
+            with st.spinner("Vektörel sinyaller üretiliyor (look-ahead bias yok)…"):
                 engine = BacktestEngine(
                     df=_bt_df,
                     initial_capital=_cap,
                     commission_pct=_comm,
                     slippage_factor=_slip_factor
                 )
-            prog.progress(65, text="📊 Serma eğrisi ve metrikler hesaplanıyor...")
+            prog.progress(65, text="Sermaye eğrisi ve metrikler hesaplanıyor…")
 
-            with st.spinner("📊 Simülasyon tamamlanıyor..."):
+            with st.spinner("Simülasyon tamamlanıyor…"):
                 bt_result = engine.run()
-            prog.progress(100, text="✅ Backtest tamamlandı!")
+            prog.progress(100, text="Backtest tamamlandı!")
             prog.empty()
 
             # ── Sonuçları aç ──────────────────────────────────────────────────
@@ -2198,26 +2448,20 @@ elif mode == "📈 Backtest Simülatörü":
             # ════════════════════════════════════════════════════════════════
             # BÖLÜM 1: BAŞLIK & ÖZET BADGE
             # ════════════════════════════════════════════════════════════════
-            badge_color = "#2ecc71" if _ret >= 0 else "#e74c3c"
-            badge_icon  = "📈" if _ret >= 0 else "📉"
+            badge_color = "#26A69A" if _ret >= 0 else "#EF5350"
             vs_bnh_diff = round(_ret - _bnh, 2)
             vs_label    = f"+{vs_bnh_diff}%" if vs_bnh_diff >= 0 else f"{vs_bnh_diff}%"
-            vs_color    = "#2ecc71" if vs_bnh_diff >= 0 else "#e74c3c"
+            vs_color    = "#26A69A" if vs_bnh_diff >= 0 else "#EF5350"
 
             st.markdown(f"""
-            <div style='background:linear-gradient(135deg,#1a1d2e,#0e1117);
-                        border:1px solid {badge_color}33; border-radius:16px;
-                        padding:16px 24px; margin-bottom:12px;
-                        box-shadow: 0 0 30px {badge_color}18;'>
-                <div style='font-size:0.75rem;color:#8892b0;letter-spacing:2px;
-                            text-transform:uppercase;'>Backtest Sonucu — {_bt_ticker} / {_period_label}</div>
-                <div style='font-size:2.2rem;font-weight:900;
-                            color:{badge_color};margin:6px 0;'>
-                    {badge_icon} Net Getiri: {_ret:+.2f}%
+            <div class='hero' style='border-left-color:{badge_color}'>
+                <div class='label'>Backtest Sonucu — {esc(_bt_ticker)} / {_period_label}</div>
+                <div class='big' style='color:{badge_color}'>
+                    Net Getiri: {_ret:+.2f}%
                 </div>
-                <div style='font-size:0.85rem;color:#a8b2d8;'>
-                    Başlangıç: <b>${_cap:,.2f}</b>
-                    &nbsp;→&nbsp; Son Değer: <b style='color:{badge_color}'>${_final:,.2f}</b>
+                <div class='meta'>
+                    Başlangıç: <b>{_cap:,.2f} {_bt_ccy}</b>
+                    &nbsp;→&nbsp; Son Değer: <b style='color:{badge_color}'>{_final:,.2f} {_bt_ccy}</b>
                     &nbsp;|&nbsp; Al-Tut (Buy &amp; Hold): <b>{_bnh:+.2f}%</b>
                     &nbsp;|&nbsp; Quant-AI farkı: <b style='color:{vs_color}'>{vs_label}</b>
                 </div>
@@ -2229,75 +2473,89 @@ elif mode == "📈 Backtest Simülatörü":
             # ════════════════════════════════════════════════════════════════
             mc1, mc2, mc3, mc4 = st.columns(4)
 
-            def _delta_color(val, inverse=False):
-                """Pozitif → yeşil delta oku, negatif → kırmızı delta oku."""
-                positive = val >= 0 if not inverse else val <= 0
-                return "normal" if positive else "inverse"
-
             mc1.metric(
-                "💰 Son Sermaye",
-                f"${_final:,.2f}",
+                "Son Sermaye",
+                f"{_final:,.2f} {_bt_ccy}",
                 f"{_ret:+.2f}%",
-                delta_color=_delta_color(_ret)
+                delta_color="normal"
             )
             mc2.metric(
-                "🎯 Kazanma Oranı (Hit Rate)",
+                "Kazanma Oranı (Hit Rate)",
                 f"%{_hit:.1f}",
                 f"{_trades} işlem",
                 delta_color="off"
             )
             mc3.metric(
-                "📉 Max Drawdown",
+                "Max Drawdown",
                 f"%{_dd:.2f}",
                 delta_color="off"
             )
             mc4.metric(
-                "📐 Sharpe / Sortino",
+                "Sharpe / Sortino",
                 f"{_sharpe:.2f} / {_sortino:.2f}",
                 delta_color="off"
             )
 
             # İkinci satır: Al-tut karşılaştırması
             rc1, rc2, rc3, rc4 = st.columns(4)
-            rc1.metric("🔄 Al-Tut Getirisi",   f"%{_bnh:+.2f}")
-            rc2.metric("⚡ Quant-AI vs Al-Tut", f"%{vs_bnh_diff:+.2f}",
-                       delta_color=_delta_color(vs_bnh_diff))
-            rc3.metric("💸 Toplam Komisyon & Slippage", f"${(bt_result.get('total_slippage_cost', 0.0)):,.2f}", f"Slippage Faktör: {_slip_factor}x ATR")
-            rc4.metric("📅 Test Periyodu",     _period_label)
+            rc1.metric("Al-Tut Getirisi",   f"%{_bnh:+.2f}")
+            rc2.metric("Quant-AI vs Al-Tut", f"%{vs_bnh_diff:+.2f}",
+                       delta_color="normal")
+            rc3.metric("Toplam Komisyon & Slippage", f"{(bt_result.get('total_slippage_cost', 0.0)):,.2f} {_bt_ccy}", f"Slippage Faktör: {_slip_factor}x ATR", delta_color="off")
+            rc4.metric("Test Periyodu",     _period_label)
+
+            # Üçüncü satır: şans testi ve (BIST için) USD bazında getiri
+            _psr, _psr_bnh = bt_result.get('psr_pct', float('nan')), bt_result.get('psr_vs_bnh_pct', float('nan'))
+            pc1, pc2, pc3, pc4 = st.columns(4)
+            pc1.metric("Sharpe > 0 Olasılığı", "-" if np.isnan(_psr) else f"%{_psr:.0f}", delta_color="off",
+                       help="Probabilistic Sharpe Ratio: getiri serisinin uzunluğu ve kuyruk riski hesaba "
+                            "katıldığında stratejinin gerçekten kazandırıyor olma olasılığı. %95 altı şanstan "
+                            "ayırt edilemez.")
+            pc2.metric("Al-Tutu Geçme Olasılığı", "-" if np.isnan(_psr_bnh) else f"%{_psr_bnh:.0f}",
+                       delta_color="off",
+                       help="Aynı test, stratejinin günlük getirisi eksi al-tut getirisi üzerinde.")
+            if _bt_ccy == "TL":
+                _fx = usdtry_change(_eq.index[1], _eq.index[-1])
+                if not np.isnan(_fx):
+                    _ret_usd = ((1 + _ret / 100) / (1 + _fx) - 1) * 100
+                    _bnh_usd = ((1 + _bnh / 100) / (1 + _fx) - 1) * 100
+                    pc3.metric("Strateji (USD bazında)", f"%{_ret_usd:+.2f}", delta_color="off")
+                    pc4.metric("Al-Tut (USD bazında)", f"%{_bnh_usd:+.2f}", delta_color="off",
+                               help=f"Bu dönemde USD/TRY %{_fx*100:+.1f} değişti. Nakitte beklenen TL de değer kaybeder.")
+            if not np.isnan(_psr) and _psr < 95:
+                st.warning("Bu sonuç istatistiksel olarak şanstan ayırt edilemiyor (Sharpe > 0 olasılığı %95'in "
+                           "altında). Birden çok ayar ya da sembol deneyip en iyisini seçtiyseniz gerçek olasılık "
+                           "daha da düşüktür.")
 
             st.divider()
 
             # ════════════════════════════════════════════════════════════════
             # BÖLÜM 3: EQUITY CURVE (Sermaye Eğrisi) — Plotly İnteraktif
             # ════════════════════════════════════════════════════════════════
-            st.subheader("📊 Sermaye Eğrisi (Equity Curve)")
+            st.subheader("Sermaye Eğrisi (Equity Curve)")
             st.caption(
                 "Günlük portföy değerinin zaman içindeki seyri. "
                 "Açık pozisyonlar anlık piyasa fiyatından (mark-to-market) değerlenir."
             )
-
-            # Buy & Hold karşılaştırma serisi
-            bnh_series = _bt_df.loc[_eq.index, 'Close'] / float(_bt_df['Close'].iloc[0]) * _cap
 
             fig_eq = go.Figure()
 
             # Quant-AI eğrisi
             fig_eq.add_trace(go.Scatter(
                 x=_eq.index, y=_eq.values,
-                name="🧠 Quant-AI Stratejisi",
-                line=dict(color="#2ecc71" if _ret >= 0 else "#e74c3c", width=2.5),
-                fill='tozeroy',
-                fillcolor="rgba(46,204,113,0.06)" if _ret >= 0 else "rgba(231,76,60,0.06)",
-                hovertemplate="%{x|%d %b %Y}<br>Sermaye: $%{y:,.2f}<extra></extra>"
+                name="Quant-AI Stratejisi",
+                line=dict(color="#26A69A" if _ret >= 0 else "#EF5350", width=2.5),
+                hovertemplate="%{x|%d.%m.%Y}<br>Sermaye: %{y:,.2f}<extra></extra>"
             ))
 
             # Al-Tut karşılaştırma eğrisi
             try:
+                bnh_series = _bt_df.loc[_eq.index, 'Close'] / float(_bt_df['Close'].iloc[0]) * _cap
                 fig_eq.add_trace(go.Scatter(
                     x=bnh_series.index, y=bnh_series.values,
-                    name="📌 Al & Tut (Buy & Hold)",
-                    line=dict(color="#f39c12", width=1.5, dash="dot"),
-                    hovertemplate="%{x|%d %b %Y}<br>Al-Tut: $%{y:,.2f}<extra></extra>"
+                    name="Al & Tut (Buy & Hold)",
+                    line=dict(color="#D9A441", width=1.5, dash="dot"),
+                    hovertemplate="%{x|%d.%m.%Y}<br>Al-Tut: %{y:,.2f}<extra></extra>"
                 ))
             except Exception:
                 pass
@@ -2306,7 +2564,7 @@ elif mode == "📈 Backtest Simülatörü":
             fig_eq.add_hline(
                 y=_cap, line_dash="dash",
                 line_color="#4a4d5a", line_width=1,
-                annotation_text=f"Başlangıç: ${_cap:,.0f}",
+                annotation_text=f"Başlangıç: {_cap:,.0f} {_bt_ccy}",
                 annotation_position="bottom left"
             )
 
@@ -2318,21 +2576,21 @@ elif mode == "📈 Backtest Simülatörü":
                 legend=dict(orientation="h", yanchor="bottom", y=1.01,
                             xanchor="right", x=1, bgcolor="rgba(0,0,0,0)"),
                 margin=dict(l=0, r=0, t=30, b=0),
-                xaxis=dict(showgrid=True, gridcolor="#1e2130",
+                xaxis=dict(showgrid=True, gridcolor="#161A22",
                            zeroline=False, tickformat="%b %Y"),
-                yaxis=dict(showgrid=True, gridcolor="#1e2130",
-                           zeroline=False, tickprefix="$", tickformat=",.0f"),
+                yaxis=dict(showgrid=True, gridcolor="#161A22",
+                           zeroline=False, tickformat=",.0f"),
                 hovermode="x unified"
             )
-            st.plotly_chart(fig_eq, use_container_width=True)
+            show_fig(fig_eq)
 
             # Drawdown grafiği
             roll_max_eq  = _eq.cummax()
             drawdown_ser = (_eq - roll_max_eq) / roll_max_eq * 100
 
             st.markdown(
-                "<p style='font-size:0.9rem;color:#8892b0;margin:4px 0 2px 0;'>"
-                "📉 <b>Geri Çekilme (Drawdown) Grafiği</b></p>",
+                "<p style='font-size:0.9rem;color:#8B93A1;margin:4px 0 2px 0;'>"
+                "<b>Geri Çekilme (Drawdown) Grafiği</b></p>",
                 unsafe_allow_html=True
             )
             fig_dd = go.Figure()
@@ -2340,26 +2598,26 @@ elif mode == "📈 Backtest Simülatörü":
                 x=drawdown_ser.index, y=drawdown_ser.values,
                 name="Max Drawdown",
                 fill='tozeroy', fillcolor="rgba(231,76,60,0.15)",
-                line=dict(color="#e74c3c", width=1.5),
-                hovertemplate="%{x|%d %b %Y}<br>Drawdown: %{y:.2f}%<extra></extra>"
+                line=dict(color="#EF5350", width=1.5),
+                hovertemplate="%{x|%d.%m.%Y}<br>Drawdown: %{y:.2f}%<extra></extra>"
             ))
             fig_dd.update_layout(
                 template="plotly_dark", height=200,
                 paper_bgcolor="#0e1117", plot_bgcolor="#0e1117",
                 margin=dict(l=0, r=0, t=4, b=0),
-                xaxis=dict(showgrid=True, gridcolor="#1e2130", tickformat="%b %Y"),
-                yaxis=dict(showgrid=True, gridcolor="#1e2130", ticksuffix="%"),
+                xaxis=dict(showgrid=True, gridcolor="#161A22", tickformat="%b %Y"),
+                yaxis=dict(showgrid=True, gridcolor="#161A22", ticksuffix="%"),
                 showlegend=False
             )
-            st.plotly_chart(fig_dd, use_container_width=True)
+            show_fig(fig_dd)
 
             st.divider()
 
             # ════════════════════════════════════════════════════════════════
             # BÖLÜM 4: DETAY PANELLERI (tab yapısı)
             # ════════════════════════════════════════════════════════════════
-            det_tab1, det_tab2 = st.tabs(["📋 İşlem Geçmişi (Trade Log)",
-                                          "📡 Günlük Sinyal Tablosu"])
+            det_tab1, det_tab2 = st.tabs(["İşlem Geçmişi (Trade Log)",
+                                          "Günlük Sinyal Tablosu"])
 
             with det_tab1:
                 st.caption(
@@ -2396,11 +2654,11 @@ elif mode == "📈 Backtest Simülatörü":
                     }
                     st.dataframe(
                         log_df[show_cols].rename(columns=rename_map),
-                        use_container_width=True,
+                        width="stretch",
                         hide_index=True
                     )
                 else:
-                    st.info("Bu periyotta sinyal eşiğini (≥3/5 oy) aşan işlem oluşmadı. "
+                    st.info("Bu periyotta sinyal eşiğini (≥4/8 oy) aşan işlem oluşmadı. "
                             "Daha uzun bir test periyodu deneyin.")
 
             with det_tab2:
@@ -2412,23 +2670,23 @@ elif mode == "📈 Backtest Simülatörü":
                 show_sig = _sig_df.tail(100).copy()
 
                 # Sinyal sütununu emoji ile zenginleştir
-                sig_map = {'BUY': '🟢 AL', 'SELL': '🔴 SAT', 'HOLD': '⚪ BEKLE'}
-                show_sig['Sinyal'] = show_sig['Sinyal'].map(sig_map).fillna('⚪ BEKLE')
+                sig_map = {'BUY': 'AL', 'SELL': 'SAT', 'HOLD': 'BEKLE'}
+                show_sig['Sinyal'] = show_sig['Sinyal'].map(sig_map).fillna('BEKLE')
 
                 st.dataframe(
                     show_sig,
-                    use_container_width=True,
+                    width="stretch",
                     height=380
                 )
-                st.caption("ℹ️ Tablo son 100 işlem gününü göstermektedir.")
+                st.caption("Tablo son 100 işlem gününü göstermektedir.")
 
         except Exception as _bt_err:
             st.error(f"Backtest Motoru Hatası: {str(_bt_err)}")
             import traceback
             st.code(traceback.format_exc())
 
-elif mode == "📊 Performans Raporu (Quantstats)":
-    st.header("📊 Detaylı Performans & Risk Analizi")
+elif mode == "Performans Raporu (Quantstats)":
+    st.header("Detaylı Performans & Risk Analizi")
     st.markdown("Herhangi bir hisse veya portföy için Quantstats tarzı kapsamlı rapor üretin.")
 
     qs_col1, qs_col2 = st.columns([2, 1])
@@ -2437,13 +2695,13 @@ elif mode == "📊 Performans Raporu (Quantstats)":
     with qs_col2:
         qs_period  = st.selectbox("Dönem", ["1y", "2y", "3y", "5y"], index=1, key="qs_period")
 
-    if st.button("📊 Rapor Oluştur", type="primary"):
-        with st.spinner(f"{qs_ticker} için rapor hazırlanıyor..."):
+    if st.button("Rapor Oluştur", type="primary"):
+        with st.spinner(f"{qs_ticker} için rapor hazırlanıyor…"):
             try:
                 import plotly.graph_objects as go
                 import plotly.express as px
 
-                df_qs, final_qs = fetch_data(qs_ticker, period=qs_period)
+                df_qs, final_qs = safe_fetch(qs_ticker, qs_period)
                 close = df_qs["Close"].squeeze()
                 rets  = close.pct_change().dropna()
                 TD    = 252
@@ -2466,15 +2724,14 @@ elif mode == "📊 Performans Raporu (Quantstats)":
                 total_ret= (close.iloc[-1] / close.iloc[0] - 1) * 100
 
                 # Başlık badge
-                bc = "#2ecc71" if total_ret >= 0 else "#e74c3c"
+                bc = "#26A69A" if total_ret >= 0 else "#EF5350"
                 st.markdown(f"""
-                <div style='background:linear-gradient(135deg,#1a1d2e,#0e1117);
-                            border:1px solid {bc}44;border-radius:16px;padding:16px 24px;margin-bottom:16px'>
-                    <div style='font-size:0.75rem;color:#8892b0;letter-spacing:2px;text-transform:uppercase'>
-                        Performans Raporu — {final_qs} / {qs_period}
+                <div class='hero' style='border-left-color:{bc}'>
+                    <div class='label'>
+                        Performans Raporu — {esc(final_qs)} / {qs_period}
                     </div>
-                    <div style='font-size:2rem;font-weight:900;color:{bc};margin:6px 0'>
-                        {"📈" if total_ret >= 0 else "📉"} {total_ret:+.2f}% Toplam Getiri
+                    <div class='big' style='color:{bc}'>
+                        {total_ret:+.2f}% Toplam Getiri
                     </div>
                 </div>
                 """, unsafe_allow_html=True)
@@ -2494,7 +2751,7 @@ elif mode == "📊 Performans Raporu (Quantstats)":
 
                 # Aylık getiri ısı haritası
                 st.markdown("---")
-                st.markdown("##### 📅 Aylık Getiri Isı Haritası (%)")
+                st.markdown("##### Aylık Getiri Isı Haritası (%)")
                 monthly    = rets.resample("ME").apply(lambda x: (1+x).prod()-1) * 100
                 monthly_df = monthly.reset_index()
                 monthly_df.columns = ["Tarih","Getiri"]
@@ -2505,7 +2762,7 @@ elif mode == "📊 Performans Raporu (Quantstats)":
                 pivot = pivot.reindex(columns=[a for a in ay_s if a in pivot.columns])
                 st.dataframe(
                     pivot.style.background_gradient(cmap="RdYlGn", axis=None).format("{:.1f}%", na_rep="-"),
-                    use_container_width=True
+                    width="stretch"
                 )
 
                 # Fiyat + Drawdown grafikleri yan yana
@@ -2514,120 +2771,32 @@ elif mode == "📊 Performans Raporu (Quantstats)":
                 with gcol1:
                     fig_p = go.Figure()
                     fig_p.add_trace(go.Scatter(x=close.index, y=close.values, mode="lines",
-                        line=dict(color="#00d4ff", width=2), name="Fiyat"))
+                        line=dict(color="#D9A441", width=2), name="Fiyat"))
                     fig_p.update_layout(title="Fiyat Grafiği", height=280,
                         paper_bgcolor="#0e1117", plot_bgcolor="#0e1117",
-                        font=dict(color="#e0e0e0"), margin=dict(l=10,r=10,t=40,b=10))
-                    st.plotly_chart(fig_p, use_container_width=True)
+                        font=dict(color="#D1D4DC"), margin=dict(l=10,r=10,t=40,b=10))
+                    show_fig(fig_p)
 
                 with gcol2:
                     fig_d = go.Figure()
                     fig_d.add_trace(go.Scatter(x=dd_s.index, y=dd_s.values, mode="lines",
-                        fill="tozeroy", line=dict(color="#e74c3c", width=1),
+                        fill="tozeroy", line=dict(color="#EF5350", width=1),
                         fillcolor="rgba(231,76,60,0.2)", name="Drawdown"))
                     fig_d.update_layout(title="Drawdown (%)", height=280,
                         paper_bgcolor="#0e1117", plot_bgcolor="#0e1117",
-                        font=dict(color="#e0e0e0"), margin=dict(l=10,r=10,t=40,b=10))
-                    st.plotly_chart(fig_d, use_container_width=True)
+                        font=dict(color="#D1D4DC"), margin=dict(l=10,r=10,t=40,b=10))
+                    show_fig(fig_d)
 
                 # Getiri dağılımı
                 fig_hist = px.histogram(rets * 100, nbins=60, title="Günlük Getiri Dağılımı (%)",
-                    color_discrete_sequence=["#00d4ff"])
+                    color_discrete_sequence=["#D9A441"])
                 fig_hist.update_layout(
                     paper_bgcolor="#0e1117", plot_bgcolor="#0e1117",
-                    font=dict(color="#e0e0e0"), height=280, showlegend=False,
+                    font=dict(color="#D1D4DC"), height=280, showlegend=False,
                     xaxis_title="Günlük Getiri (%)", yaxis_title="Frekans"
                 )
-                st.plotly_chart(fig_hist, use_container_width=True)
+                show_fig(fig_hist)
 
             except Exception as e:
                 st.error(f"Rapor hatası: {e}")
                 import traceback; st.code(traceback.format_exc())
-
-elif mode == "📱 Telegram Bot Ayarları":
-    st.header("📱 Telegram Bot Entegrasyonu")
-    st.markdown("Botun ürettiği alım/satım sinyallerini Telegram'a anlık bildirim olarak al.")
-
-    with st.expander("📖 Nasıl Kurulur?", expanded=False):
-        st.markdown("""
-        **Adım 1:** Telegram'da [@BotFather](https://t.me/BotFather)'a git ve `/newbot` komutunu gönder.
-
-        **Adım 2:** Bot adı ve kullanıcı adı belirle. BotFather sana bir **API Token** verecek.
-
-        **Adım 3:** Chat ID almak için botuna herhangi bir mesaj gönder, 
-        sonra tarayıcıdan `https://api.telegram.org/bot<TOKEN>/getUpdates` adresini aç.
-        Gelen JSON'daki `"chat":{"id":...}` değeri senin **Chat ID**'ndir.
-
-        **Adım 4:** Token ve Chat ID'yi aşağıya gir, test mesajı gönder.
-        """)
-
-    tg_col1, tg_col2 = st.columns(2)
-    with tg_col1:
-        tg_token_input = st.text_input(
-            "🔑 Bot API Token",
-            value=st.session_state.get("tg_bot_token", ""),
-            type="password",
-            key="tg_token_input",
-            placeholder="1234567890:ABCdefGHIjklMNOpqrsTUVwxyz"
-        )
-    with tg_col2:
-        tg_chat_input = st.text_input(
-            "💬 Chat ID",
-            value=st.session_state.get("tg_chat_id", ""),
-            key="tg_chat_input",
-            placeholder="-100123456789 veya 123456789"
-        )
-
-    st.markdown("##### 🔔 Bildirim Tercihleri")
-    n1, n2, n3 = st.columns(3)
-    tg_notify_buy  = n1.checkbox("AL Sinyali", value=True)
-    tg_notify_sell = n2.checkbox("SAT Sinyali", value=True)
-    tg_notify_risk = n3.checkbox("Risk Limiti Aşıldı", value=True)
-
-    tg_col_save, tg_col_test = st.columns(2)
-
-    with tg_col_save:
-        if st.button("💾 Kaydet", type="primary"):
-            st.session_state["tg_bot_token"]    = tg_token_input
-            st.session_state["tg_chat_id"]      = tg_chat_input
-            st.session_state["tg_notify_buy"]   = tg_notify_buy
-            st.session_state["tg_notify_sell"]  = tg_notify_sell
-            st.session_state["tg_notify_risk"]  = tg_notify_risk
-            st.success("✅ Telegram ayarları kaydedildi! Paper Trading botunu çalıştırdığında bildirim alacaksın.")
-
-    with tg_col_test:
-        if st.button("📤 Test Mesajı Gönder"):
-            _tok = tg_token_input or st.session_state.get("tg_bot_token", "")
-            _cid = tg_chat_input  or st.session_state.get("tg_chat_id",  "")
-            if not _tok or not _cid:
-                st.error("Önce Token ve Chat ID gir!")
-            else:
-                try:
-                    import requests as _req
-                    resp = _req.post(
-                        f"https://api.telegram.org/bot{_tok}/sendMessage",
-                        json={
-                            "chat_id": _cid,
-                            "text": (
-                                "✅ *Hisse Avcısı — Bağlantı Testi*\n"
-                                "Telegram entegrasyonu başarıyla kuruldu!\n"
-                                "Artık alım/satım sinyallerini buradan alacaksın. 🚀"
-                            ),
-                            "parse_mode": "Markdown"
-                        },
-                        timeout=8
-                    )
-                    if resp.status_code == 200:
-                        st.success("✅ Test mesajı gönderildi! Telegram'ı kontrol et.")
-                    else:
-                        st.error(f"Gönderim başarısız: {resp.text}")
-                except Exception as te:
-                    st.error(f"Bağlantı hatası: {te}")
-
-    # Mevcut durum
-    if st.session_state.get("tg_bot_token"):
-        st.markdown("---")
-        st.success("✅ Telegram bağlantısı aktif — Paper Trading botundaki işlemler bildirim gönderecek.")
-    else:
-        st.info("ℹ️ Telegram ayarlanmadı. Yukarıdan token ve chat ID girerek aktif et.")
-

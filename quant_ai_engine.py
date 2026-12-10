@@ -74,6 +74,9 @@ def _price_momentum_signal(df: pd.DataFrame, formation_months: int = 12, skip_mo
     price_now   = series[S]              # price at end of skip period
     price_start = series[S + T]         # price at start of formation period
 
+    if price_start == 0:
+        price_start = 1e-10
+
     # Eq. (267) – cumulative return
     R_cum = (price_now / price_start) - 1.0
 
@@ -219,6 +222,7 @@ def _pivot_signal(df: pd.DataFrame):
     else:
         signal = "Middle"
 
+    safe_C = C if C != 0 else 1e-10
     pivot_dict = {
         "pivot_centre":    round(C, 4),
         "resistance":      round(R, 4),
@@ -226,7 +230,7 @@ def _pivot_signal(df: pd.DataFrame):
         "stop_loss":       round(S, 4),      # natural SL = Support level
         "take_profit":     round(R, 4),      # natural TP = Resistance level
         "current_price":   round(price, 4),
-        "band_pct":        round((R - S) / C * 100, 2),
+        "band_pct":        round((R - S) / safe_C * 100, 2),
     }
     return signal, pivot_dict
 
@@ -565,8 +569,8 @@ def _stoch_rsi_v24_signal(df: pd.DataFrame):
     if is_fib_time and near_gann_support and signal == "Neutral":
         signal = "Bullish"   # Holy Trinity hint
 
-    zone = "💀 Aşırı Satım" if k < 20 else "🐋 Uyanış" if k < 40 else \
-           "⚖️ Karar" if k < 60 else "🚀 Ralli" if k < 80 else "🔥 Turbo"
+    zone = "Aşırı Satım" if k < 20 else "Uyanış" if k < 40 else \
+           "Karar" if k < 60 else "Ralli" if k < 80 else "Turbo"
 
     detail = {
         "k":               round(k, 2),
@@ -784,7 +788,9 @@ def _bollinger_hunter_v57_signal(df: pd.DataFrame, length: int = 20,
     atr50 = atr14.rolling(50).mean()
     is_high_vol = float(atr14.iloc[-1]) > float(atr50.iloc[-1]) * 1.2
 
-    dist_to_upper = max(0.0, (float(close.iloc[-1]) - float(upper.iloc[-1])) / float(upper.iloc[-1]) * 100)
+    upper_val = float(upper.iloc[-1])
+    safe_upper_val = upper_val if upper_val != 0 else 1e-10
+    dist_to_upper = max(0.0, (float(close.iloc[-1]) - upper_val) / safe_upper_val * 100)
 
     # 1. Squeeze
     is_squeeze = float(bb_width.iloc[-1]) <= float(bb_width.rolling(sq_len).min().iloc[-1]) * 1.10
@@ -826,7 +832,7 @@ def _bollinger_hunter_v57_signal(df: pd.DataFrame, length: int = 20,
             idx = -(i + 1)
             if all(series_high.iloc[idx] > series_high.iloc[idx - j] for j in range(1, ord_+1)) and \
                all(series_high.iloc[idx] > series_high.iloc[idx + j] for j in range(1, ord_+1)):
-                return idx, float(series_high.iloc[idx]) > float(upper.iloc[idx])
+                return idx, float(series_high.iloc[idx]) > float(series_upper.iloc[idx])
         return None, False
 
     pl_idx, pl_outside = _find_pl(low, lower)

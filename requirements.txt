@@ -1,4 +1,7 @@
-streamlit
+# Streamlit 1.58'e sabitlendi: TradingView grafiği (components.lightweight_chart)
+# st.components.v1.html kullanıyor; bu API'nin kaldırılacağı duyuruldu.
+# Grafik st.iframe'e taşınana kadar Streamlit'i yükseltmeyin.
+streamlit>=1.58,<1.59
 plotly
 pandas
 numpy
@@ -15,3 +18,13 @@ fredapi
 ccxt
 lightgbm
 scipy
+flask
+flask-cors
+langgraph>=0.4.8
+langgraph-checkpoint-sqlite>=2.0.0
+einops>=0.8.0
+matplotlib>=3.9.0
+# BIST endeks bileşenleri, BIST temel veriler ve TEFAS fon taraması
+borsapy
+# "Gerçek Zamanlı (MCP)" sekmesi (financial_mcp.py)
+mcp
