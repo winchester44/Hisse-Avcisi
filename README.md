@@ -1,85 +1,129 @@
-# 📈 Hisse Avcısı — Finansal Analiz ve Yapay Zeka Tabanlı İşlem Sistemi
+# Hisse Avcısı
 
-Hisse Avcısı; BIST, ABD Borsaları ve Kripto para piyasalarında veri çekme, gelişmiş teknik analiz, makine öğrenmesi tahmin modelleri, çoklu ajanlı (multi-agent) karar mekanizmaları ve geriye dönük test (backtest) simülasyonları gerçekleştiren kapsamlı bir finansal yapay zeka platformudur.
+BIST, ABD borsaları ve kripto paralar için bir analiz ve araştırma platformu. Streamlit üzerinde çalışır. Veri çekme, teknik analiz, makine öğrenmesi tahmini, kural tabanlı sinyal motoru, backtest ve gün içi işlem planlama araçlarını tek bir arayüzde toplar.
 
-Uygulama, modern ve dinamik bir kullanıcı arayüzü sunan **Streamlit** üzerinde çalışmaktadır.
+Bu bir eğitim ve araştırma aracıdır, yatırım tavsiyesi vermez. Kendi ölçümlerimize göre şu an para kazandıran kanıtlanmış bir avantajı da yoktur; ayrıntılar aşağıda, [Ne kadar güvenilir?](#ne-kadar-güvenilir) bölümünde.
 
----
+## Modüller
 
-## 🚀 Öne Çıkan Özellikler
+Kenar çubuğundan seçilen sekiz mod vardır:
 
-### 1. Genişletilmiş Teknik Analiz & ASO (Average Sentiment Oscillator)
-* **ASO Entegrasyonu:** Mum içi ve dönemsel boğa/ayı baskısını ölçen, kesişim sinyalleri üreten Matriks tabanlı ASO indikatörü.
-* **Gelişmiş Göstergeler:** SMA, EMA, MACD, RSI (Wilder), ATR, Bollinger Bandı, OBV, VWAP, ADX, Williams %R, CCI ve VWAP Sapması.
-* **Göreli Güç (Relative Strength):** Hisselerin endeks karşısındaki (SPY, XU100, BTC-USD) göreli performans analizi.
-* **Hibrit Grafik Arayüzü (TradingView & Lightweight Charts):** ABD Hisseleri ve Kripto paralar için tüm çizim araçlarını barındıran gömülü **TradingView Advanced Chart** entegrasyonu; BIST hisseleri için ise lisans kısıtlamalarına takılmayan yerel **Lightweight Charts** otomatik yedekleme (fallback) motoru.
+| Mod | Ne yapar |
+|---|---|
+| Bireysel Hisse Analizi | TradingView tarzı grafik, teknik göstergeler, ML tahmini, FinBERT haber duygusu, strateji backtestleri, temel analiz ve yapay zeka sekmeleri |
+| Quant-AI Sinyal Motoru | Momentum, hareketli ortalama, pivot, Donchian, ASO, WaveTrend, uyarlamalı MACD gibi kural tabanlı stratejilerin oylamasıyla AL / SAT / BEKLE sinyali |
+| Backtest Simülatörü | Quant-AI stratejisinin geçmiş veride simülasyonu: komisyon, ATR tabanlı kayma, sermaye eğrisi, al-tut karşılaştırması |
+| Hisse Tarama | ABD (finviz), BIST ve TEFAS fon taraması |
+| Portföy Optimizasyonu | Markowitz etkin sınır |
+| Makro Ekonomi | FRED verileriyle makro gösterge paneli |
+| Al-Sat Simülasyonu (Bot) | Kağıt üzerinde işlem botu ve Gün İçi İşlem Masası |
+| Performans Raporu | Quantstats raporu |
 
-### 2. Yapay Zeka & Makine Öğrenmesi (Ensemble Model)
-* **Hibrit Model Yapısı:** Random Forest, Extra Trees ve LightGBM sınıflandırıcılarını bir arada kullanan karar topluluğu.
-* **Walk-Forward Validation:** Zaman serisi analizine uygun, kayan pencereli çapraz doğrulama ile yüksek model güvenilirliği.
-* **Dinamik Filtreleme:** Kısa vadeli veri kümelerinde (örneğin 1 yıllık) aşırı eksik veri barındıran indikatörleri otomatik eleyerek eğitim başarısını koruyan akıllı yapı.
+### Gün İçi İşlem Masası (ORB)
 
-### 3. Çoklu Ajan Tartışma Motoru (Multi-Agent Debate Engine)
-* Farklı yatırım ekollerinden gelen yapay zeka ajanları piyasa yönünü tartışır:
-  * **Büyüme Ajanları (Growth):** Cathie Wood, Phil Fisher, Peter Lynch, Stanley Druckenmiller.
-  * **Değer Ajanları (Value):** Warren Buffett, Charlie Munger, Ben Graham, Aswath Damodaran, Michael Burry, Nassim Taleb.
-* **Rejim Duyarlı Ağırlıklandırma:** Boğa piyasasında büyüme odaklı ajanların, ayı piyasasında ise değer odaklı korumacı ajanların ağırlığı otomatik olarak artırılır.
+Bot modunun içindeki açılış aralığı kırılımı (opening range breakout) masası:
 
-### 4. RAG (Retrieval-Augmented Generation) & FinBERT Duygu Analizi
-* Google Translate destekli paralel çeviri ve FinBERT modeli ile finansal haber analizleri.
-* **RAG Motoru:** Bilanço PDF'leri, KAP bildirimleri ve haberleri vektör deposuna yükleyerek yapay zekaya kaynak göstererek sorgulama imkanı sunar.
+- BIST (10:00–18:00) ve ABD seanslarında 5 dakikalık barlarla kırılım taraması
+- Midas'a girilecek bekleyen emir planı: alış için stop limit emri (tetik, açılış aralığı tepesinin bir fiyat adımı üstü), satış için kâr al ve zarar durdur. BIST fiyat adımlarına uyar.
+- Pozisyon büyüklüğü ve risk kapısı (Geçti / Kaldı)
+- Monte Carlo "Zaman Makinesi", ORB backtesti ve yerel kağıt işlem defteri
 
-### 5. Gelişmiş Backtest Simülasyonu
-* **Gerçekçi Maliyetler:** İşlem başına %0.1 komisyon oranı ve %0.05 kayma (slippage) maliyeti dahil edilerek yapılmış gerçekçi portföy simülasyonu.
-* **Metrikler:** Toplam getiri, Al-Tut (Buy & Hold) getirisi, Alfa, Sharpe oranı ve Maksimum Çekilme (Max Drawdown) hesaplaması.
+Yahoo verisi yaklaşık 15 dakika gecikmelidir. Bu yüzden planlar, kırılımdan önce aracı kuruma bırakılacak bekleyen emirler olarak tasarlanmıştır. Uygulama hiçbir zaman aracı kuruma emir göndermez.
 
----
+### Yapay zeka entegrasyonları
 
-## 📁 Proje Dosya Yapısı
+Ağır modeller açılışta değil, yalnızca butona basıldığında yüklenir.
 
-* `app.py` - Ana Streamlit arayüzü ve dashboard ekranı.
-* `stock_analyzer.py` - Teknik analiz hesaplamaları, veri çekme ve ML model eğitimi.
-* `backtest_engine.py` - Portföy simülasyonu ve geriye dönük test motoru.
-* `ai_integrations.py` - Kronos zaman serisi tahmin modeli ve duygu analizi sinerjisi.
-* `reliability_test.py` - Model güvenilirliğini geçmiş kriz (Covid 2020, Bear 2022) dönemlerinde doğrulayan test scripti.
-* `test_new_features.py` - RAG, Debate ve diğer 6 yeni özelliği doğrulayan test suite.
-* `BASLAT.bat` - Uygulamayı Windows ortamında tek tıkla çalıştıran toplu iş dosyası.
-* `.env.example` - Gerekli API anahtarları için şablon dosyası.
+- **Kronos:** Mum çubuğu verisiyle eğitilmiş bir zaman serisi modeli.
+- **TradingAgents:** LangGraph tabanlı çoklu ajan analizi. LLM sağlayıcısı `.env` ile seçilir.
+- **FinBERT:** Haber duygu analizi.
+- **`advanced_finai_engine.py`:** FinRL, FinRobot, freqtrade ve ai-berkshire fikirlerinin dış repo ya da LLM gerektirmeyen yeniden yazımı. Efsanevi yatırımcı analizi, boğa/ayı tartışması, akıllı stoplar, hendek (moat) analizi ve piyasa rejimi tespiti içerir.
 
----
+## Ne kadar güvenilir?
 
-## 🛠️ Kurulum & Yapılandırma
+Sistemi 10 Aralık 2026'da canlı Yahoo verisiyle ölçtük:
 
-### 1. Gereksinimler
-Sisteminizde Python 3.10 veya üzeri bir sürümün kurulu olduğundan emin olun.
+| Ne ölçüldü | Sonuç |
+|---|---|
+| ML tahmini (5 yıl, 14 sembol) | Ortalama walk-forward doğruluğu %62,7. Her gün "yükselmez" diyen naif tahmin %70,4 tutturuyor. Model 14 sembolün hiçbirinde naif tahmini geçemedi. |
+| Quant-AI günlük stratejisi (5 yıl, %0,1 komisyon + kayma) | Al-tut'u yalnızca 2/14 sembolde geçti (BTC ve ETH). |
+| BIST ORB (60 gün, 8 hisse) | İşlem başına ortalama sonuç %0,1 komisyonla yaklaşık -0,34R. Komisyon sıfır olsa bile hafif eksi. |
 
-### 2. API Anahtarlarını Ayarlama
-1. Proje ana dizinindeki `.env.example` dosyasının bir kopyasını oluşturun ve adını `.env` yapın.
-2. `.env` dosyasını bir metin editöründe açarak aşağıdaki ilgili API anahtarlarını girin:
+Uygulama bu yüzden kendi sonuçlarını olduğundan iyi göstermemek için şunları yapar:
 
-```env
-FRED_API_KEY=your_fred_api_key_here
-GOOGLE_API_KEY=your_google_api_key_here
-OPENAI_API_KEY=your_openai_api_key_here
-FINANCIAL_DATASETS_API_KEY=your_financial_datasets_api_key_here
+- **ML doğruluğu:** %50 ile değil, naif tahminle karşılaştırılır. Olasılık, walk-forward test tahminleriyle kalibre edilir (isotonic regresyon). Model 5 yıllık veriyle eğitilir.
+- **Backtest:** Sonucun şanstan ayırt edilip edilemediğini gösteren Probabilistic Sharpe oranı, al-tut'u geçme olasılığı ve BIST için USD bazında getiri gösterilir.
+- **Quant-AI skoru:** Bir olasılık değil, stratejilerin oy oranıdır. Ekranda "Uzlaşı Skoru" olarak gösterilir.
+- **ORB backtesti:** Zarar ettiren ya da 30'dan az işlem içeren sonuçlar için uyarı çıkar.
+
+Gerçek parayla denemeden önce:
+
+- Önce kağıt üzerinde en az 100 işlem yapın.
+- Komisyon ve kaymayı hesaba katın.
+- Birçok ayar deneyip en iyisini seçmenin sonucu şişirdiğini unutmayın.
+- TL getirilerini enflasyona ya da USD'ye göre değerlendirin.
+
+## Kurulum
+
+Gereksinim: Windows ve Python 3.10 veya üzeri.
+
+1. `.env.example` dosyasını `.env` adıyla kopyalayın ve kullanacağınız anahtarları girin. Hepsi isteğe bağlıdır; anahtarı olmayan özellikler çalışmaz ama uygulama açılır.
+
+   | Değişken | Ne için |
+   |---|---|
+   | `FRED_API_KEY` | Makro panel |
+   | `OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, `GOOGLE_API_KEY` | TradingAgents'ın kullanacağı LLM'ler |
+   | `LLM_PROVIDER`, `LLM_MODEL_NAME` | Hangi LLM'in kullanılacağı |
+   | `FINANCIAL_DATASETS_API_KEY`, `FINANCIAL_DATASETS_URL` | Gerçek zamanlı MCP sekmesi |
+   | `FINBERT_OFFLINE_ONLY` | FinBERT'i yalnızca yerel modelle çalıştırmak için `1` |
+
+2. **`BASLAT.bat`** dosyasına çift tıklayın. Betik sırasıyla şunları yapar:
+   - Python'u bulur.
+   - İnternet bağlantısını kontrol eder.
+   - `requirements.txt` değiştiyse ya da paketler eksikse kütüphaneleri kurar, değilse bu adımı atlar.
+   - Tarayıcıda `http://127.0.0.1:8501` adresini açar.
+
+   Elle çalıştırmak için:
+
+   ```powershell
+   py -m pip install -r requirements.txt
+   py -m streamlit run app.py --server.port 8501 --server.address 127.0.0.1
+   ```
+
+Streamlit 1.58'e sabitlenmiştir. Grafik bileşeni `st.components.v1.html` kullanıyor ve bu API'nin ileride kaldırılacağı duyuruldu; grafik taşınana kadar Streamlit'i yükseltmeyin.
+
+`.env` gizli anahtarlarınızı içerir ve `.gitignore` listesindedir. GitHub'a yüklemeyin.
+
+## Proje yapısı
+
+| Dosya | İçerik |
+|---|---|
+| `app.py` | Streamlit arayüzü (tüm modlar) |
+| `stock_analyzer.py` | Veri çekme, teknik göstergeler, ML modeli, tarayıcılar, FinBERT |
+| `quant_ai_engine.py` | Kural tabanlı sinyal motoru |
+| `backtest_engine.py` | Backtest motoru ve Probabilistic Sharpe |
+| `ai_integrations.py` | Kronos, TradingAgents ve yeni AI özelliklerinin cephe katmanı |
+| `advanced_finai_engine.py` | Dış bağımlılıksız AI analiz sınıfları |
+| `day_trade_toolkit.py`, `day_trade_ui.py` | Gün İçi İşlem Masası (mantık ve arayüz) |
+| `intraday_strategy_engine.py` | Kağıt işlem botunun gün içi motoru |
+| `financial_mcp.py` | Financial Datasets MCP istemcisi |
+| `extension_server.py`, `chrome_extension/` | Midas için eski Chrome eklentisi köprüsü (uygulamaya bağlı değil) |
+| `Average Sentiment Oscillator/` | ASO göstergesinin orijinal Matriks formülü |
+
+Sonu `-main` ya da `-master` ile biten klasörler, kurulum yerine `sys.path` ile kullanılan açık kaynak projelerin kopyalarıdır. Bunlar Kronos, TradingAgents, tradingview-mcp ve `trade/` altındaki grafik ve makro panel bileşenleridir.
+
+## Testler
+
+pytest yoktur. Her test scripti tek başına çalışır ve sonuçları GEÇTİ/KALDI olarak yazar:
+
+```powershell
+py full_system_test.py        # advanced_finai_engine, sentetik veri, hızlı
+py test_new_integrations.py   # yeni entegrasyonlar
+py quick_test.py              # canlı veriyle backtest
+py reliability_test.py        # kriz dönemlerinde ML ve backtest (ağ yoğun)
+py dup_check.py               # yinelenen fonksiyon raporu
 ```
 
-> ⚠️ **UYARI:** `.env` dosyası gizli bilgilerinizi içerir. Bu dosya `.gitignore` listesine eklenmiştir, güvenliğiniz için GitHub'a **yüklemeyiniz**.
+## Yasal uyarı
 
----
-
-## 🚀 Çalıştırma
-
-Windows işletim sisteminde projeyi başlatmak son derece kolaydır:
-
-1. Klasördeki **`BASLAT.bat`** dosyasına çift tıklayın.
-2. Bu betik sırasıyla şu işlemleri gerçekleştirecektir:
-   * Python bağımlılıklarını (`requirements.txt`) otomatik olarak yükleyecek/güncelleyecektir.
-   * Nginx proxy katmanını (varsa) kontrol edecek, yoksa otomatik olarak güvenli yerel Streamlit moduna geçecektir.
-   * Tarayıcınızda otomatik olarak **`http://127.0.0.1:8501`** adresini açacaktır.
-
----
-
-## ⚠️ Yasal Uyarı (Disclaimer)
-
-Bu yazılım eğitim ve araştırma amacıyla geliştirilmiştir. Sistem tarafından üretilen tahminler, sinyaller, tartışma sonuçları ve analiz raporları **kesinlikle yatırım tavsiyesi niteliğinde değildir**. Gerçek para ile işlem yapmadan önce kendi araştırmanızı yapınız.
+Bu yazılım eğitim ve araştırma amacıyla geliştirilmiştir. Ürettiği tahminler, sinyaller ve raporlar yatırım tavsiyesi değildir. Gerçek parayla işlem yapmadan önce kendi araştırmanızı yapın; yalnızca SPK yetkili kurumlarla ve kaybetmeyi göze alabileceğiniz tutarlarla işlem yapın.
