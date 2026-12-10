@@ -175,3 +175,6 @@ _backup_old_versions/
 # Chrome eklentisi köprüsünün çalışma verisi
 extension_data.json
 pending_orders.json
+
+# BASLAT.bat son basarili kurulum damgasi
+.requirements_kurulu.txt

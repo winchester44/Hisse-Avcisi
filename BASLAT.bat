@@ -1,6 +1,6 @@
 @echo off
 chcp 65001 >nul 2>&1
-setlocal enabledelayedexpansion
+setlocal
 
 echo ==================================================
 echo       Finansal Yapay Zeka Baslatiliyor
@@ -63,12 +63,15 @@ for /f "tokens=5" %%a in ('netstat -aon ^| findstr :8501 2^>nul') do (
 taskkill /f /im nginx.exe >nul 2>&1
 
 REM ---- Internet Kontrol ----
+REM ping bazi aglarda engellidir; bunun yerine HTTPS ile pypi.org denenir.
 echo [+] Internet baglantisi kontrol ediliyor...
-ping -n 1 google.com >nul 2>&1
+%PYTHON_CMD% -c "import urllib.request as u; u.urlopen('https://pypi.org', timeout=6)" >nul 2>&1
 if %errorlevel% neq 0 (
     echo [!] UYARI: Internet baglantisi yok gibi gorunuyor.
     echo [!] Online veri cekimi veya ilk model kurulumu sirasinda hata alabilirsiniz.
     echo.
+) else (
+    echo [OK] Internet baglantisi var.
 )
 
 REM ---- requirements.txt Kontrol ----
@@ -79,13 +82,22 @@ if not exist requirements.txt (
 )
 
 REM ---- Bagimliliklari Kur ----
-echo [+] Gerekli kutuphaneler yukleniyor/guncelleniyor...
-%PYTHON_CMD% -m pip install --upgrade pip >nul 2>&1
-if %errorlevel% neq 0 (
-    echo [!] UYARI: pip guncellemesi basarisiz oldu, devam ediliyor...
+REM Son basarili kurulumdan beri requirements.txt degismediyse ve temel paketler
+REM yuklenebiliyorsa kurulum atlanir (her acilista pip calistirmak yavas).
+set "STAMP=.requirements_kurulu.txt"
+if exist "%STAMP%" (
+    fc /b requirements.txt "%STAMP%" >nul 2>&1
+    if errorlevel 1 goto :install
+    %PYTHON_CMD% -c "import importlib.util as u, sys; sys.exit(any(u.find_spec(m) is None for m in ['streamlit', 'yfinance', 'sklearn', 'plotly', 'pandas']))" >nul 2>&1
+    if errorlevel 1 goto :install
+    echo [OK] Kutuphaneler zaten kurulu, kurulum atlandi.
+    echo.
+    goto :start_app
 )
 
-%PYTHON_CMD% -m pip install -r requirements.txt
+:install
+echo [+] Gerekli kutuphaneler yukleniyor... (ilk kurulum birkac dakika surebilir)
+%PYTHON_CMD% -m pip install -r requirements.txt --disable-pip-version-check
 if %errorlevel% neq 0 (
     echo.
     echo [!!!] Kutuphane kurulumu basarisiz oldu!
@@ -93,11 +105,13 @@ if %errorlevel% neq 0 (
     pause
     exit /b 1
 )
+copy /y requirements.txt "%STAMP%" >nul
 
 echo.
 echo [OK] Tum kutuphaneler hazir.
 echo.
 
+:start_app
 REM ---- Uygulamayi Baslat ----
 set PORT=8501
 
