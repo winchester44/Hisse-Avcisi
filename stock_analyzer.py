@@ -11,10 +11,12 @@ import streamlit as st
 import yfinance as yf
 from bs4 import BeautifulSoup
 from deep_translator import GoogleTranslator
+from price_guard import clean_prices
 from sklearn.ensemble import ExtraTreesClassifier, RandomForestClassifier
 from sklearn.isotonic import IsotonicRegression
 from sklearn.metrics import accuracy_score
 from sklearn.model_selection import TimeSeriesSplit
+from stratejiler import tl_faiz
 try:
     import lightgbm as lgb
     _LGBM_AVAILABLE = True
@@ -89,6 +91,59 @@ def usdtry_change(start, end) -> float:
         return float(b.iloc[-1] / a.iloc[-1] - 1)
     except Exception:
         return float('nan')
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def cash_returns(dates, currency) -> "pd.Series | None":
+    """Paranın faizde durması hâlinde her tarihe kadar kazanılan getiri (önceki tarihten bu yana). Veri yoksa None.
+
+    TL: TCMB politika faizinin %80'i (stratejiler.tl_faiz). $: 13 haftalık ABD hazine bonosu (^IRX).
+    """
+    idx = pd.DatetimeIndex(dates).tz_localize(None)
+    if currency == 'TL':
+        out = pd.Series(tl_faiz(idx), index=idx)
+    else:
+        try:
+            irx = yf.download("^IRX", start=idx[0] - pd.Timedelta(days=10), end=idx[-1] + pd.Timedelta(days=2),
+                              interval="1d", progress=False, auto_adjust=False)
+            if isinstance(irx.columns, pd.MultiIndex):
+                irx.columns = irx.columns.droplevel(-1)
+            rate = irx['Close'].dropna()
+            rate.index = rate.index.tz_localize(None)
+            rate = rate.reindex(rate.index.union(idx)).ffill().reindex(idx)
+            if rate.isna().any():
+                return None
+            days = np.r_[0, np.diff(idx.values).astype('timedelta64[D]').astype(int)]
+            out = pd.Series(np.expm1(np.log1p(rate.values / 100) * days / 365), index=idx)
+        except Exception:
+            return None
+    out.iloc[0] = 0.0
+    return out
+
+
+def performance_metrics(values: pd.Series, currency: str) -> dict:
+    """Günlük değer serisinden (fiyat ya da portföy) yıllık ölçüler.
+
+    Yıllık getiri bileşiktir. Sharpe ve Sortino paranın faizde kazanacağı getirinin (cash_returns) üstünü
+    ölçer; faiz verisi yoksa sıfır alınır ve 'cash_annual' None olur. Yıldaki gün sayısı veriden çıkar
+    (borsa ~252, kripto ~365).
+    """
+    values = values.dropna()
+    rets = values.pct_change().dropna()
+    years = max((values.index[-1] - values.index[0]).days / 365.25, 1 / 365.25)
+    per_year = len(rets) / years
+    cash = cash_returns(tuple(values.index), currency)
+    excess = rets - cash.values[1:] if cash is not None else rets
+    ann_ret = float((values.iloc[-1] / values.iloc[0]) ** (1 / years) - 1)
+    down = float(np.sqrt((excess.clip(upper=0) ** 2).mean()))
+    dd = (values / values.cummax() - 1) * 100
+    max_dd = float(dd.min())
+    return {"rets": rets, "years": years, "ann_ret": ann_ret, "ann_vol": float(rets.std() * per_year ** 0.5),
+            "sharpe": float(excess.mean() / excess.std() * per_year ** 0.5) if excess.std() > 0 else 0.0,
+            "sortino": float(excess.mean() / down * per_year ** 0.5) if down > 0 else 0.0,
+            "drawdown": dd, "max_dd": max_dd, "calmar": ann_ret / abs(max_dd / 100) if max_dd else 0.0,
+            "win_rate": float((rets > 0).mean() * 100),
+            "cash_annual": float((1 + cash).prod() ** (1 / years) - 1) if cash is not None else None}
 
 
 def yahoo_news_items(ticker_symbol: str, limit: int = 10) -> list:
@@ -179,7 +234,7 @@ def fetch_data(ticker_symbol, period="2y"):
     if 'Close' in df.columns:
         df.dropna(subset=['Close'], inplace=True)
 
-    return df, ticker_symbol
+    return clean_prices(df), ticker_symbol
 
 
 @st.cache_data(ttl=1800)
@@ -187,10 +242,39 @@ def get_stock_info(ticker_symbol: str) -> dict:
     """Hissenin temel finansal rasyolarını (F/K, PD/DD, ROE, Borç vb.) çeker ve önbelleğe alır."""
     try:
         t = yf.Ticker(ticker_symbol)
-        info = t.info or {}
-        return info
+        return normalize_info(t.info or {})
     except Exception:
         return {}
+
+
+def _fx_rate(base: str, quote: str):
+    """1 birim base kaç quote eder. Bulunamazsa None."""
+    try:
+        close = yf.Ticker(f"{base}{quote}=X").history(period="5d")['Close'].dropna()
+        return float(close.iloc[-1]) if len(close) else None
+    except Exception:
+        return None
+
+
+def normalize_info(info: dict, fx=_fx_rate) -> dict:
+    """Yahoo temel verisindeki iki birim tuzağını giderir.
+
+    1) dividendYield yüzde olarak gelir (0.33 = %0,33); diğer oranlar gibi kesre çevrilir.
+    2) Bilanço para birimi fiyatınkinden farklıysa (THYAO: bilanço USD, fiyat TRY) Yahoo PD/DD ve F/S'yi
+       kuru hesaba katmadan böler. Kurla düzeltilir; kur yoksa değer silinir (yanlış sayı gösterilmez).
+    """
+    out = dict(info)
+    if out.get('dividendYield') is not None:
+        out['dividendYield'] = out['dividendYield'] / 100.0
+    price_cur, book_cur = out.get('currency'), out.get('financialCurrency')
+    if price_cur and book_cur and price_cur != book_cur:
+        rate = fx(book_cur, price_cur)
+        for key in ('priceToBook', 'priceToSalesTrailing12Months'):
+            if out.get(key) is not None:
+                out[key] = out[key] / rate if rate else None
+        for key in ('enterpriseValue', 'enterpriseToEbitda', 'enterpriseToRevenue'):
+            out[key] = None  # piyasa değeri ile borç farklı para biriminde toplanmış
+    return out
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -402,15 +486,18 @@ def add_relative_strength(df: pd.DataFrame, ticker_symbol: str) -> pd.DataFrame:
     """
     Hissenin benchmark (SPY / XU100.IS / BTC-USD) karşısındaki göreli gücünü hesaplar.
     Başarısız olursa RS sütunlarını 0 ile doldurur (sessizce).
+    Benchmark, df'nin tamamını kapsayacak kadar geriden indirilir; kısa kalırsa sütunların
+    çoğu NaN olur ve train_ml_model bu özellikleri eler.
     """
     bench_ticker = {'bist': 'XU100.IS', 'crypto': 'BTC-USD'}.get(
         detect_market_type(ticker_symbol), 'SPY')
 
     try:
+        bench_start = (pd.Timestamp(df.index[0]) - pd.Timedelta(days=45)).strftime('%Y-%m-%d')
         raw = None
         for _attempt in range(3):   # yfinance 1.2.0 intermittent TypeError icin retry
             try:
-                raw = yf.download(bench_ticker, period='2y', interval='1d', progress=False)
+                raw = yf.download(bench_ticker, start=bench_start, interval='1d', progress=False)
                 if raw is not None and not raw.empty:
                     break
             except (TypeError, Exception):
@@ -422,10 +509,10 @@ def add_relative_strength(df: pd.DataFrame, ticker_symbol: str) -> pd.DataFrame:
                 raw.columns = raw.columns.droplevel('Ticker')
             else:
                 raw.columns = raw.columns.droplevel(1)
-        bench_close       = raw['Close'].reindex(df.index, fill_value=np.nan)
-        # Fix #1: Eksik benchmark gunlerini forward fill ile doldur
-        bench_ret_20 = bench_close.pct_change(20).ffill()
-        bench_ret_5  = bench_close.pct_change(5).ffill()
+        # Benchmark'ın kapalı olduğu günlerde son kapanış geçerlidir (ffill yalnızca geriye bakar)
+        bench_close  = clean_prices(raw)['Close'].reindex(df.index, method='ffill')
+        bench_ret_20 = bench_close.pct_change(20)
+        bench_ret_5  = bench_close.pct_change(5)
         df['RS_Index']       = df['Close'].pct_change(20) - bench_ret_20
         df['RS_Index_Short'] = df['Close'].pct_change(5)  - bench_ret_5
     except Exception:
@@ -724,6 +811,51 @@ def get_risk_management(current_price, atr_value):
     return stop_loss, take_profit
 
 
+SCREEN_MAX_RSI = 70.0
+SCREEN_VALIDATE = 10  # tarama sonunda geçmiş sınaması yapılan en yüksek skorlu hisse sayısı
+
+
+def _validate_champions(champions, histories, market_type):
+    """En yüksek skorlu hisselerde modeli geçmişte sınar; naif tahmini geçemeyen güvenilir sayılmaz.
+
+    Ölçüt tek hisse sayfasıyla aynıdır: doğruluk naif tahminden en az 3 puan yüksek ve olasılık kalibre.
+    """
+    champions = sorted(champions, key=lambda c: -c["Prob"])[:SCREEN_VALIDATE]
+    cfg = _MARKET_DEFAULTS.get(market_type, _MARKET_DEFAULTS['us'])
+
+    def one(c):
+        c.update({"Reliable": False, "Accuracy": None, "Baseline": None})
+        try:
+            r = train_ml_model(histories[c["Ticker"]], horizon=cfg['horizon'], threshold=cfg['threshold'],
+                               market_type=market_type, return_details=True)
+            c.update({"Accuracy": r["accuracy"], "Baseline": r["baseline_accuracy"],
+                      "Reliable": bool(r["calibrated"] and r["accuracy"] - r["baseline_accuracy"] >= 3)})
+        except Exception:
+            pass  # sınanamayan hisse güvenilir sayılmaz
+
+    with ThreadPoolExecutor(max_workers=SCAN_WORKERS) as ex:
+        list(ex.map(one, champions))
+    return champions
+
+
+SCAN_WORKERS = 4  # modeller de çok çekirdekli çalıştığı için düşük tutulur
+
+
+def _ml_scan(tickers, histories, min_prob, market_type):
+    """Hisseleri paralel olarak hızlı ML elemesinden geçirir. Dönüş: (adaylar, hatalar)."""
+    def one(t):
+        try:
+            return fast_ml_filter(histories[t], min_prob=min_prob, market_type=market_type)
+        except Exception as exc:
+            return False, 0, 0, str(exc)
+
+    with ThreadPoolExecutor(max_workers=SCAN_WORKERS) as ex:
+        rows = list(zip(tickers, ex.map(one, tickers)))
+    champions = [{"Ticker": t, "Prob": prob, "RSI": rsi, "Price": float(histories[t]['Close'].iloc[-1])}
+                 for t, (ok, prob, rsi, _) in rows if ok]
+    return champions, [f"{t}: {err}" for t, (*_, err) in rows if err]
+
+
 def fast_ml_filter(df, min_prob=52.0, market_type='us'):
     """Tarama için hızlı ML filtresi: walk-forward doğrulama yapılmaz (validate=False)."""
     try:
@@ -735,6 +867,8 @@ def fast_ml_filter(df, min_prob=52.0, market_type='us'):
         if df_clean.empty:
             return False, 0, 0, "Temiz teknik veri bulunamadi."
         last_rsi = df_clean['RSI'].iloc[-1]
+        if last_rsi >= SCREEN_MAX_RSI:
+            return False, 0, last_rsi, None  # aşırı alım bölgesi: modele gerek yok
         cfg       = _MARKET_DEFAULTS.get(market_type, _MARKET_DEFAULTS['us'])
         up_prob, _ = train_ml_model(df, horizon=cfg['horizon'], threshold=cfg['threshold'],
                                     market_type=market_type, validate=False)
@@ -760,7 +894,7 @@ def _batch_history(tickers, period="2y"):
                 sub = raw[t] if isinstance(raw.columns, pd.MultiIndex) else raw
                 sub = sub.dropna(subset=['Close'])
                 if not sub.empty:
-                    out[t] = sub.copy()
+                    out[t] = clean_prices(sub)
             except Exception:
                 pass
     except Exception:
@@ -774,38 +908,37 @@ def _batch_history(tickers, period="2y"):
     return out
 
 
-def _bist_fundamentals(bp, symbol, max_price, pe_max, market_cap_min):
-    """borsapy ile tek BIST hissesinin hızlı temel verisini çeker.
+def _bist_fundamentals(bp, symbol, pe_max=None, market_cap_min=None):
+    """borsapy (İş Yatırım) ile tek BIST hissesinin F/K, piyasa değeri ve ortaklık oranları.
 
-    Dönüş: (geçti_mi, borsapy_data). Filtreye takılırsa geçti_mi=False.
+    Dönüş: (geçti_mi, veri). İstenen filtre veri olmadığı için uygulanamazsa hisse geçmiş sayılmaz ve
+    veri['Hata'] dolar. fast_info kullanılmaz: aynı dört sayı için hisse başına üç ayrı istek yapıyor.
     """
-    data = {"Son Temettü": "Bilinmiyor", "Yabancı Oranı": "%-"}
+    data = {"Yabancı Oranı": "%-"}
     if bp is None:
         return True, data
     try:
-        bt = bp.Ticker(symbol)
-        f_info = bt.fast_info
-        last_price = f_info.get("last_price", 0) or 0
-        if last_price > max_price or last_price == 0:
-            return False, data
-        pe = f_info.get("pe_ratio")
+        m = bp.Ticker(symbol)._get_isyatirim().get_company_metrics(symbol)
+        pe, mcap = m.get("pe_ratio"), m.get("market_cap") or 0
         if pe_max and (pe is None or pe > pe_max or pe <= 0):
             return False, data
-        mcap = f_info.get("market_cap", 0) or 0
-        if market_cap_min and mcap < (market_cap_min * 1e6):
+        if market_cap_min and mcap < market_cap_min * 1e6:
             return False, data
-        data["Yabancı Oranı"] = f"%{f_info['foreign_ratio']:.2f}" if f_info.get('foreign_ratio') else "%-"
-        data["Halka Açıklık"] = f"%{f_info['free_float']:.2f}" if f_info.get('free_float') else "%-"
+        data["Yabancı Oranı"] = f"%{m['foreign_ratio']:.2f}" if m.get("foreign_ratio") else "%-"
+        data["Halka Açıklık"] = f"%{m['free_float']:.2f}" if m.get("free_float") else "%-"
         data["F/K"] = f"{pe:.2f}" if pe else "N/A"
-        try:
-            divs = bt.dividends
-            data["Son Temettü"] = (f"{divs['Amount'].iloc[0]:.2f} TL"
-                                   if divs is not None and not divs.empty else "Yok")
-        except Exception:
-            pass
-    except Exception:
-        pass
+    except Exception as exc:
+        data["Hata"] = f"temel veri alınamadı ({str(exc)[:60]})"
+        return not (pe_max or market_cap_min), data
     return True, data
+
+
+def _last_dividend(bp, symbol) -> str:
+    try:
+        divs = bp.Ticker(symbol).dividends
+        return f"{divs['Amount'].iloc[0]:.2f} TL" if divs is not None and not divs.empty else "Yok"
+    except Exception:
+        return "Bilinmiyor"
 
 
 def screen_bist_stocks(index_name='XU100', max_price=500.0, min_prob=52.0, pe_max=None, market_cap_min=None):
@@ -817,7 +950,7 @@ def screen_bist_stocks(index_name='XU100', max_price=500.0, min_prob=52.0, pe_ma
     Dönüş: (champions, scan_errors, notice)  — notice, endeks listesi
     alınamadığında kullanıcıya gösterilecek uyarı ya da None.
     """
-    champions, scan_errors, notice = [], [], None
+    scan_errors, notice = [], None
     _fallback = ['THYAO', 'TUPRS', 'ASELS', 'KCHOL', 'GARAN', 'EREGL', 'ISCTR']
     bp = None
     try:
@@ -833,38 +966,31 @@ def screen_bist_stocks(index_name='XU100', max_price=500.0, min_prob=52.0, pe_ma
     if (pe_max or market_cap_min) and bp is None:
         notice = (notice or "") + " F/K ve piyasa değeri filtreleri 'borsapy' olmadan uygulanamıyor."
 
-    # 1) Temel veriler (ağ ağırlıklı) paralel
-    fundamentals = {}
+    # 1) Fiyat geçmişi tek toplu istekle; fiyat filtresi ağ isteği yapan adımlardan önce uygulanır
+    histories = _batch_history([f"{s}.IS" for s in bist_universe], period="2y")
+    affordable = []
+    for s in bist_universe:
+        hist = histories.get(f"{s}.IS")
+        if hist is None or hist.empty:
+            scan_errors.append(f"{s}: veri yok")
+        elif 0 < float(hist['Close'].iloc[-1]) <= max_price:
+            affordable.append(s)
+
+    # 2) Temel veriler paralel
     with ThreadPoolExecutor(max_workers=8) as ex:
-        futs = {ex.submit(_bist_fundamentals, bp, s, max_price, pe_max, market_cap_min): s
-                for s in bist_universe}
-        for fut in as_completed(futs):
-            fundamentals[futs[fut]] = fut.result()
-    passed = [s for s in bist_universe if fundamentals.get(s, (True, {}))[0]]
+        fundamentals = dict(zip(affordable, ex.map(
+            lambda s: _bist_fundamentals(bp, s, pe_max, market_cap_min), affordable)))
+    scan_errors += [f"{s}: {d['Hata']}" for s, (_, d) in fundamentals.items() if d.get("Hata")]
+    passed = [f"{s}.IS" for s in affordable if fundamentals[s][0]]
 
-    # 2) Fiyat geçmişi tek toplu istekle
-    histories = _batch_history([f"{s}.IS" for s in passed], period="2y")
-
-    # 3) ML (CPU ağırlıklı; modeller zaten çok çekirdekli) sıralı
-    for symbol in passed:
-        t = f"{symbol}.IS"
-        try:
-            hist = histories.get(t)
-            if hist is None or hist.empty:
-                scan_errors.append(f"{t}: veri yok")
-                continue
-            current_price = float(hist['Close'].iloc[-1])
-            if current_price > max_price or current_price == 0:
-                continue
-            is_champion, prob, rsi, err = fast_ml_filter(hist, min_prob=min_prob, market_type='bist')
-            if is_champion:
-                champions.append({"Ticker": t, "Prob": prob, "RSI": rsi, "Price": current_price,
-                                  "Borsapy": fundamentals[symbol][1]})
-            if err: scan_errors.append(f"{t}: {err}")
-            if len(champions) >= 15: break
-        except Exception as exc:
-            scan_errors.append(f"{symbol}: {exc}")
-    return champions, scan_errors, notice
+    # 3) Hızlı ML elemesi, ardından en yüksek skorluların geçmiş sınaması
+    champions, ml_errors = _ml_scan(passed, histories, min_prob, 'bist')
+    champions = _validate_champions(champions, histories, 'bist')
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        divs = list(ex.map(lambda c: _last_dividend(bp, c["Ticker"].removesuffix(".IS")), champions))
+    for c, div in zip(champions, divs):
+        c["Borsapy"] = {"Son Temettü": div, **fundamentals[c["Ticker"].removesuffix(".IS")][1]}
+    return champions, scan_errors + ml_errors, notice
 
 
 # Finviz erişilemezse taranacak yedek evren (yüksek likiditeli ABD hisseleri)
@@ -906,86 +1032,86 @@ def screen_us_stocks(price_filter='Under $5', sector_filter='Any', min_prob=52.0
                   + ("; sektör filtresi bu modda uygulanamıyor." if sector_filter != 'Any' else "."))
 
     histories = _batch_history(tickers, period="2y")
-    champions, scan_errors = [], []
+    scan_errors, passed = [], []
     for t in tickers:
-        try:
-            hist = histories.get(t)
-            if hist is None or hist.empty:
-                scan_errors.append(f"{t}: veri yok")
-                continue
-            price = float(hist['Close'].iloc[-1])
-            if notice and not _price_filter_ok(price, price_filter):
-                continue
-            is_champion, prob, rsi, err = fast_ml_filter(hist, min_prob=min_prob, market_type='us')
-            if is_champion:
-                champions.append({"Ticker": t, "Prob": prob, "RSI": rsi, "Price": price})
-            if err: scan_errors.append(f"{t}: {err}")
-            if len(champions) >= 10: break
-        except Exception as exc:
-            scan_errors.append(f"{t}: {exc}")
-    return champions, scan_errors, notice
+        hist = histories.get(t)
+        if hist is None or hist.empty:
+            scan_errors.append(f"{t}: veri yok")
+        elif not notice or _price_filter_ok(float(hist['Close'].iloc[-1]), price_filter):
+            passed.append(t)
+    champions, ml_errors = _ml_scan(passed, histories, min_prob, 'us')
+    return _validate_champions(champions, histories, 'us'), scan_errors + ml_errors, notice
 
 
 def calculate_portfolio_optimization(tickers, period="1y"):
-    data, valid_tickers = pd.DataFrame(), []
+    """Maksimum Sharpe ve minimum varyans portföylerini sayısal eniyileme ile bulur (aynı veri aynı sonucu verir).
+
+    Grafikteki 5000 rastgele dağılım yalnızca görseldir.
+
+    Yalnızca bütün sembollerin fiyatı olan ortak günler kullanılır. 'return' geçmişin bileşik
+    getirisinin yıllığa çevrilmiş hali, 'period_return' ise dönemde gerçekleşen bileşik getiridir
+    (ağırlıklar her gün sabit tutulur, işlem maliyeti yoktur). İkisi de tahmin değildir.
+    """
+    closes = {}
     for t in tickers:
         t_fmt = t.upper().strip()
         try:
             df, final_t = fetch_data(t_fmt, period=period)
             if not df.empty:
-                data[final_t] = df['Close']
-                valid_tickers.append(final_t)
+                closes[final_t] = df['Close']
         except Exception: continue
+    valid_tickers = list(closes)
     if len(valid_tickers) < 2:
         return {"error": "Portföy analizi için en az 2 geçerli hisse/kripto sembolü gereklidir.", "valid_tickers": valid_tickers}
-    returns      = data.pct_change().dropna()
-    mean_returns = returns.mean() * 252
-    cov_matrix   = returns.cov() * 252
+    # Önce ortak günlere inilir, sonra getiri hesaplanır. Ters sırada, borsaların farklı
+    # tatil günlerindeki fiyat hareketleri kaybolur ve dönem getirisi yanlış çıkar.
+    prices  = pd.DataFrame(closes).dropna()
+    returns = prices.pct_change().dropna()
+    if len(returns) < 20:
+        return {"error": "Sembollerin ortak fiyat geçmişi çok kısa (en az 20 işlem günü gerekir).", "valid_tickers": valid_tickers}
+    years        = (prices.index[-1] - prices.index[0]).days / 365.25
+    per_year     = len(returns) / years
+    mean_returns = returns.mean() * per_year
+    cov_matrix   = returns.cov() * per_year
     n_ports      = 5000
     results      = np.zeros((3, n_ports))
+    period_rets  = np.zeros(n_ports)
     weights_rec  = []
+    rng          = np.random.default_rng(0)
+    from scipy.optimize import minimize
+    mu, cov      = mean_returns.values, cov_matrix.values
+    # Risksiz getiri: sepet tümüyle TL ise TL faizi, değilse ABD hazine bonosu
+    cash         = cash_returns(tuple(prices.index), 'TL' if all(detect_market_type(t) == 'bist' for t in valid_tickers) else '$')
+    risk_free    = float(cash.sum() / years) if cash is not None else 0.0
+    equal        = np.full(len(valid_tickers), 1 / len(valid_tickers))
+
+    def _solve(objective):
+        r = minimize(objective, equal, method='SLSQP', bounds=[(0, 1)] * len(equal),
+                     constraints={'type': 'eq', 'fun': lambda w: w.sum() - 1}, options={'ftol': 1e-10})
+        w = np.clip(r.x, 0, None)
+        return w / w.sum()
+
+    solved = [_solve(lambda w: -(w @ mu - risk_free) / np.sqrt(w @ cov @ w)),
+              _solve(lambda w: (w @ cov @ w) * 100)]
     for i in range(n_ports):
-        w = np.random.random(len(valid_tickers))
-        w /= np.sum(w)
+        w = solved[i] if i < 2 else rng.dirichlet(np.ones(len(valid_tickers)))
         weights_rec.append(w)
-        results[0, i] = np.sum(mean_returns * w)
+        period_rets[i] = np.prod(1 + returns.values @ w) - 1
+        results[0, i] = (1 + period_rets[i]) ** (1 / years) - 1
         results[1, i] = np.sqrt(np.dot(w.T, np.dot(cov_matrix, w)))
-        results[2, i] = (results[0, i] - 0.02) / results[1, i]
-    ms_idx = np.argmax(results[2])
-    mv_idx = np.argmin(results[1])
-    return {
-        "valid_tickers": valid_tickers, "results": results,
-        "max_sharpe": {"return": results[0, ms_idx], "volatility": results[1, ms_idx], "sharpe": results[2, ms_idx], "weights": dict(zip(valid_tickers, weights_rec[ms_idx]))},
-        "min_vol": {"return": results[0, mv_idx], "volatility": results[1, mv_idx], "sharpe": results[2, mv_idx], "weights": dict(zip(valid_tickers, weights_rec[mv_idx]))},
-    }
+        results[2, i] = (np.sum(mean_returns * w) - risk_free) / results[1, i]
 
+    def _portfolio(k):
+        return {"return": results[0, k], "period_return": period_rets[k], "volatility": results[1, k],
+                "sharpe": results[2, k], "weights": dict(zip(valid_tickers, weights_rec[k]))}
 
-def get_social_sentiment_mock(ticker, current_price, rsi):
-    import random
-    base_hype = (rsi / 100) * 80 + random.uniform(-10, 20)
-    base_hype = max(10, min(95, base_hype))
-    is_troll  = random.random() < 0.25
-    trust     = random.uniform(20, 50) if is_troll else random.uniform(65, 95)
-    trend     = "Aşırı Fomo (Greed)" if base_hype > 75 else "Yükselişte (Bullish)" if base_hype > 55 else "Korku (Fear)" if base_hype < 25 else "Düşüşte (Bearish)" if base_hype < 45 else "Nötr"
-    pos_ph  = ["Aya uçuyoruz!", "Büyük kırılım geliyor hacalan", "İnanılmaz bir hacim var", "Dipten toplayın!"]
-    neg_ph  = ["Rug pull geliyor kaçın", "Fiyatlandı, ben short giriyorum", "Çöküş başladı", "Ölü kedi sıçraması (Dead cat bounce)"]
-    troll_ph = ["Babam içeride çalışıyor kesin bilgi hemen alın!!", "Yarın garanti 1000x yapacak, evinizi arabayı satın", "CEO hapse girdi (yalan haber) hemen satın!!!"]
-    posts = []
-    for i in range(5):
-        if is_troll and i < 2: body, label, color = random.choice(troll_ph), "SCAM/TROLL", "gray"
-        elif base_hype > 50: body, label, color = random.choice(pos_ph), "BULLISH", "green"
-        else: body, label, color = random.choice(neg_ph), "BEARISH", "red"
-        posts.append({"user": f"kullanici_{random.randint(1000,9999)}", "body": f"{ticker} {body}", "label": label, "color": color})
     return {
-        "hype_score": round(base_hype, 1),
-        "trend": trend,
-        "trust_score": round(trust, 1),
-        "is_simulated": True,
-        "posts": posts,
-        "warning": (
-            "DİKKAT: Verilerin çoğunda SPAM/TROLL bot manipülasyonu tespit edildi!" if is_troll
-            else "Sosyal medya paylaşımları büyük oranda doğal ve organik görünüyor."
-        )
+        "valid_tickers": valid_tickers, "results": results, "risk_free": risk_free,
+        "start": prices.index[0], "end": prices.index[-1], "years": years, "n_days": len(returns),
+        # Verisi en geç başlayan sembol: ortak dönemi kısaltan odur
+        "shortest_ticker": max(closes, key=lambda t: closes[t].index[0]),
+        "max_sharpe": _portfolio(np.argmax(results[2])),
+        "min_vol": _portfolio(np.argmin(results[1])),
     }
 
 
@@ -1040,41 +1166,39 @@ def fetch_midas_news(ticker):
 def get_finbert_sentiment(ticker_symbol):
     """FinBERT duygu analizi — paralel çeviri + toplu (batch) inference.
 
+    Dönüş: (skor, haberler). Haber yoksa skor None; hata olursa RuntimeError.
     30 dk önbelleklidir: aynı hisse için haber çekme/çeviri/model tekrar çalışmaz.
     """
     all_news = []
     if ".IS" in ticker_symbol: all_news.extend(fetch_kap_news_rss(ticker_symbol))
     all_news.extend(fetch_tradingview_news(ticker_symbol))
     all_news.extend(fetch_midas_news(ticker_symbol))
-    for item in yahoo_news_items(ticker_symbol, limit=5):
-        all_news.append({"title": item['title'], "link": item['link'], "source": "Yahoo Finance"})
-    if not all_news: return 0, []
+    # Yahoo başta: çeviri gerektirmez ve aşağıdaki 15 haber sınırında kesilmez
+    all_news = [{"title": item['title'], "link": item['link'], "source": "Yahoo Finance"}
+                for item in yahoo_news_items(ticker_symbol, limit=5)] + all_news
+    if not all_news: return None, []
     try:
         pipe = get_sentiment_pipeline()
         articles_to_process = all_news[:15]  # biraz daha geniş havuz al
 
-        # ── Paralel çeviri (ThreadPoolExecutor) ──────────────────────────
-        def _translate_one(article):
-            """Tek bir başlığı çevirir; hata olursa None döner."""
+        # Bütün başlıklar tek istekte çevrilir; ayrı ayrı istek Google'ın saniyede 5 sınırına takılıyordu.
+        # Yahoo başlıkları zaten İngilizcedir; çeviri reddedilirse skor yalnızca onlardan hesaplanır.
+        english = [{**a, '_translated': a['title']} for a in articles_to_process if a['source'] == "Yahoo Finance"]
+        foreign = [a for a in articles_to_process if a['source'] != "Yahoo Finance"]
+        translated_articles, skipped = list(english), 0
+        if foreign:
+            titles = [" ".join(a['title'].split()) for a in foreign]
             try:
-                tr = GoogleTranslator(source="auto", target="en")
-                translated = tr.translate(article['title'])
-                if translated and len(translated.strip()) > 2:
-                    return {**article, '_translated': translated}
+                lines = (GoogleTranslator(source="auto", target="en").translate("\n".join(titles)) or "").split("\n")
+                if len(lines) != len(titles):
+                    raise RuntimeError("çeviri satırları başlıklarla eşleşmedi")
+                translated_articles += [{**a, '_translated': t.strip()} for a, t in zip(foreign, lines)
+                                        if len(t.strip()) > 2]
             except Exception:
-                pass
-            return None
-
-        translated_articles = []
-        with ThreadPoolExecutor(max_workers=min(8, len(articles_to_process))) as executor:
-            futures = {executor.submit(_translate_one, a): a for a in articles_to_process}
-            for future in as_completed(futures):
-                result = future.result()
-                if result is not None:
-                    translated_articles.append(result)
+                skipped = len(foreign)
 
         if not translated_articles:
-            return 0, []
+            raise RuntimeError("haber başlıkları çevrilemedi (Google çeviri istekleri reddediyor olabilir)")
 
         # ── Toplu (batch) FinBERT inference ──────────────────────────────
         translated_texts = [a['_translated'] for a in translated_articles]
@@ -1090,85 +1214,42 @@ def get_finbert_sentiment(ticker_symbol):
                 "label": res['label'],
                 "polarity": pol,
                 "link": article['link'],
-                "source": article['source']
+                "source": article['source'],
+                "skipped": skipped,  # çevrilemediği için skora katılmayan haber sayısı
             })
 
-        return (total_score / len(analyzed_items)) if analyzed_items else 0, analyzed_items
-    except: return 0, []
+        return total_score / len(analyzed_items), analyzed_items
+    except Exception as exc:
+        # Hata nötr skor gibi gösterilmez; istisna st.cache_data'ya da yazılmaz, sonraki deneme yeniden çalışır.
+        raise RuntimeError(f"Haber duygusu hesaplanamadı: {exc}") from exc
 
 def screen_tefas_funds(fund_type="YAT", min_return_1y=50.0):
-    """
-    Screens TEFAS funds with a robust error handling for WAF blocks.
-    Attempts to use borsapy first, falls back to a custom session fetcher.
+    """TEFAS'ta işlem gören fonları son 1 yıllık getiriye göre süzer. Dönüş: (tablo, hata metni ya da None).
+
+    borsapy 0.6.0 TEFAS'ın kapattığı eski adresi kullandığı için resmî sitenin güncel servisi doğrudan çağrılır.
     """
     import requests
-    import pandas as pd
-    
-    def manual_tefas_fetch(f_type, min_ret):
-        url = "https://www.tefas.gov.tr/api/DB/BindComparisonFundReturns"
-        headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
-            "X-Requested-With": "XMLHttpRequest",
-            "Referer": "https://www.tefas.gov.tr/FonKarsilastirma.aspx",
-            "Origin": "https://www.tefas.gov.tr",
-            "Accept": "application/json, text/javascript, */*; q=0.01",
-        }
-        data = {
-            "calismatipi": "2",
-            "fontip": f_type,
-            "sfontur": "Tümü",
-            "kurucukod": "",
-            "fongrup": "",
-            "bastarih": "Başlangıç",
-            "bittarih": "Bitiş",
-            "fonturkod": "",
-            "fonunvantip": "",
-            "strperiod": "1,1,1,1,1,1,1",
-            "islemdurum": "1",
-        }
-        try:
-            # First establishing session cookies
-            session = requests.Session()
-            session.get("https://www.tefas.gov.tr/FonKarsilastirma.aspx", headers=headers, timeout=5)
-            r = session.post(url, data=data, headers=headers, timeout=10)
-            if r.status_code == 200:
-                json_data = r.json()
-                funds = json_data.get("data", [])
-                if not funds: return None
-                df = pd.DataFrame(funds)
-                # Filtering
-                if "GETIRI1Y" in df.columns:
-                    df["GETIRI1Y"] = pd.to_numeric(df["GETIRI1Y"], errors='coerce').fillna(0)
-                    df = df[df["GETIRI1Y"] >= min_ret]
-                return df
-            return None
-        except: return None
-
+    payload = {"fonTipi": fund_type, "dil": "TR", "calismaTipi": 2,
+               **{f"donemGetiri{p}": "1" for p in ("1a", "3a", "6a", "yb", "1y", "3y", "5y")}}
     try:
-        import borsapy as bp
-        df = bp.screen_funds(fund_type=fund_type, min_return_1y=min_return_1y)
-        
-        if df is None or df.empty:
-            # Fallback attempt
-            df = manual_tefas_fetch(fund_type, min_return_1y)
-            
-        if df is None or df.empty:
-            return pd.DataFrame(), "TEFAS şu an yoğun güvenlik koruması (WAF) altında. Lütfen bir süre sonra tekrar deneyin veya tefas.gov.tr adresinden manuel kontrol edin."
-
-        # Unified column mapping
-        col_map = {
-            "fund_code": "Fon Kodu", "FONKODU": "Fon Kodu",
-            "name": "Fon Adı", "FONUNVAN": "Fon Adı",
-            "return_1y": "1Y Getiri (%)", "GETIRI1Y": "1Y Getiri (%)"
-        }
-        df = df.rename(columns=lambda x: col_map.get(x, x))
-        
-        needed = ["Fon Kodu", "Fon Adı", "1Y Getiri (%)"]
-        existing = [c for c in needed if c in df.columns]
-        
-        return df[existing].sort_values("1Y Getiri (%)", ascending=False), None
-        
+        r = requests.post("https://www.tefas.gov.tr/api/funds/fonGetiriBazliBilgiGetir", json=payload,
+                          headers={"Accept": "application/json", "User-Agent": "Mozilla/5.0"}, timeout=30)
+        if r.status_code == 429:
+            return pd.DataFrame(), "TEFAS çok sık istek aldığını bildirdi. Bir dakika sonra yeniden deneyin."
+        r.raise_for_status()
+        body = r.json()
+        if body.get("errorMessage"):
+            return pd.DataFrame(), f"TEFAS hata döndürdü: {body['errorMessage']}"
+        df = pd.DataFrame(body.get("resultList") or [])
+        if df.empty:
+            return pd.DataFrame(), "TEFAS boş liste döndürdü."
+        cols = {"fonKodu": "Fon Kodu", "fonUnvan": "Fon Adı", "fonTurAciklama": "Tür", "riskDegeri": "Risk (1-7)",
+                "getiri1a": "1A Getiri (%)", "getiri1y": "1Y Getiri (%)", "getiri3y": "3Y Getiri (%)"}
+        df = df[df["tefasDurum"] == True].rename(columns=cols)[list(cols.values())]  # noqa: E712
+        for c in list(cols.values())[4:]:
+            df[c] = pd.to_numeric(df[c], errors="coerce")
+        df = df[df["1Y Getiri (%)"] >= min_return_1y]
+        return df.sort_values("1Y Getiri (%)", ascending=False).reset_index(drop=True), None
     except Exception as e:
-        if "404" in str(e):
-            return pd.DataFrame(), "TEFAS Erişimi Engellendi: Site şu an bot trafiğini reddediyor. (Genel bir TEFAS sorunudur, kütüphane güncellemesi bekleniyor)."
-        return pd.DataFrame(), f"Sistem Hatası: {str(e)}"
+        return pd.DataFrame(), f"TEFAS verisi alınamadı: {e}"
+

@@ -1,0 +1,81 @@
+HİSSE AVCISI SİSTEM TESTİ — 22.12.2026 10:04
+25 BIST hissesi, 22.12.2021 – 18.12.2026
+
+1) GELECEĞİ GÖRME
+   GEÇTİ: 30 kontrolün 0 tanesinde fark var.
+
+2) KONTROL DENEYİ (ML)
+   Rastgele fiyat   : model %64.2, naif %73.9, AUC 0.56  (beklenen: AUC 0,50 civarı)
+   Kural gömülü fiyat: model %70.9, naif %72.1, AUC 0.68  (beklenen: AUC 0,65 üstü)
+
+3) ML TAHMİNİ (5 günde %3+ yükselir mi, walk-forward)
+   THYAO  model %65.8  naif %77.2  AUC 0.51
+   ASELS  model %59.2  naif %63.3  AUC 0.52
+   GARAN  model %59.5  naif %68.9  AUC 0.57
+   EREGL  model %63.3  naif %72.7  AUC 0.45
+   BIMAS  model %64.2  naif %70.1  AUC 0.59
+   KCHOL  model %60.8  naif %72.0  AUC 0.46
+   SISE   model %69.0  naif %76.3  AUC 0.47
+   TUPRS  model %56.6  naif %70.2  AUC 0.42
+   PETKM  model %62.6  naif %71.1  AUC 0.47
+   SASA   model %61.2  naif %74.7  AUC 0.50
+   ORTALAMA model %62.2  naif %71.7  AUC 0.50  | naifi geçen 0/10
+
+4) QUANT-AI CANLI SİNYALİ (komisyon %0,1 + kayma)
+   AKBNK  strateji   -36.1%  al-tut   +306.5%  işlem  38
+   ARCLK  strateji    +1.7%  al-tut    -47.4%  işlem  22
+   ASELS  strateji  +201.8%  al-tut  +1107.2%  işlem  58
+   BIMAS  strateji    -5.7%  al-tut   +561.8%  işlem  47
+   EKGYO  strateji   -34.0%  al-tut   +108.7%  işlem  32
+   ENKAI  strateji   -35.5%  al-tut   +215.0%  işlem  52
+   EREGL  strateji    -6.9%  al-tut    +59.6%  işlem  32
+   FROTO  strateji   +16.9%  al-tut    +56.4%  işlem  28
+   GARAN  strateji    -3.8%  al-tut   +610.8%  işlem  50
+   HEKTS  strateji   -25.8%  al-tut    -95.5%  işlem  13
+   ISCTR  strateji   +26.4%  al-tut   +201.5%  işlem  43
+   KCHOL  strateji   +13.4%  al-tut   +168.0%  işlem  40
+   KRDMD  strateji   -33.0%  al-tut   +109.7%  işlem  33
+   MGROS  strateji   +61.9%  al-tut   +222.0%  işlem  51
+   PETKM  strateji   -18.5%  al-tut     -9.9%  işlem  29
+   PGSUS  strateji    -0.3%  al-tut    +61.2%  işlem  34
+   SAHOL  strateji   -31.5%  al-tut   +115.5%  işlem  39
+   SASA   strateji   -52.8%  al-tut    -77.2%  işlem  22
+   SISE   strateji   -22.2%  al-tut    -19.1%  işlem  26
+   TCELL  strateji    -6.4%  al-tut   +149.6%  işlem  45
+   THYAO  strateji    -2.9%  al-tut   +138.8%  işlem  32
+   TOASO  strateji   -25.4%  al-tut   +126.0%  işlem  41
+   TTKOM  strateji   -40.1%  al-tut   +100.5%  işlem  27
+   TUPRS  strateji   +62.2%  al-tut   +535.8%  işlem  44
+   YKBNK  strateji   -55.4%  al-tut   +288.3%  işlem  48
+   TİPİK SONUÇ strateji %-10.8 | al-tut %95.4 | rastgele zamanlama %-1.5 (%5-%95: -17.5, 15.9)
+   Al-tutu geçen: 3/25 | rastgele denemelerin %20 kadarını geçti (anlamlı olması için %95+)
+   Sinyalden sonraki 20 günde ortalama getiri: AL %2.67 (2884 gün), BEKLE %1.75 (19478 gün), SAT %2.70 (1418 gün)
+
+5) KRONOS (5 günlük yön)
+   THYAO  isabet %47.5  naif %51.2  | hata 3.9 puan, 'değişmez' varsayımı 3.5  | güvenilir değil
+   ASELS  isabet %47.5  naif %60.0  | hata 5.7 puan, 'değişmez' varsayımı 5.0  | güvenilir değil
+   GARAN  isabet %50.0  naif %53.8  | hata 4.1 puan, 'değişmez' varsayımı 3.6  | güvenilir değil
+   EREGL  isabet %61.3  naif %51.2  | hata 4.0 puan, 'değişmez' varsayımı 4.0  | güvenilir
+   BIMAS  isabet %40.0  naif %52.5  | hata 3.6 puan, 'değişmez' varsayımı 3.2  | güvenilir değil
+
+6) GÜN İÇİ ORB (son 60 gün, 5 dakikalık bar)
+   komisyon %0.0: 428 işlem, işlem başına ortalama -0.145R, kazanan %32
+   komisyon %0.1: 428 işlem, işlem başına ortalama -0.371R, kazanan %31
+
+7) FARKLI STRATEJİLER (25 hisse, 20.12.2021 – 22.12.2026, komisyon %0,1 + kayma, nakit TL faizde)
+   TL para piyasası (hiç hisse yok) toplam %    205  en büyük düşüş %   0  ilk yarı %    47  ikinci yarı %   107  
+   Al-tut                          toplam %    667  en büyük düşüş % -26  ilk yarı %   555  ikinci yarı %    17  faizi geçen 19/25
+   200 gün trend (ayda bir bak)    toplam %    669  en büyük düşüş % -26  ilk yarı %   519  ikinci yarı %    24  al-tutu geçen 10/25, faizi geçen 21/25
+   12 ay momentum (ayda bir bak)   toplam %    715  en büyük düşüş % -26  ilk yarı %   551  ikinci yarı %    25  al-tutu geçen 10/25, faizi geçen 22/25
+   Altın kesişim 50/200            toplam %    649  en büyük düşüş % -26  ilk yarı %   539  ikinci yarı %    17  al-tutu geçen 12/25, faizi geçen 22/25
+   Donchian 55/20 kırılım          toplam %    354  en büyük düşüş % -20  ilk yarı %   197  ikinci yarı %    53  al-tutu geçen 5/25, faizi geçen 12/25
+   RSI-2 dip alımı                 toplam %    142  en büyük düşüş %  -9  ilk yarı %    49  ikinci yarı %    62  al-tutu geçen 5/25, faizi geçen 4/25
+   Momentum 12-1 (en güçlü 5)      toplam %   1061  en büyük düşüş % -31  ilk yarı %   703  ikinci yarı %    45  yılda 3.1 kez portföy değişimi
+   52 hafta zirvesine yakın 5      toplam %    906  en büyük düşüş % -27  ilk yarı %   917  ikinci yarı %    -1  yılda 5.7 kez portföy değişimi
+   Düşük oynaklık (en sakin 5)     toplam %    567  en büyük düşüş % -33  ilk yarı %   574  ikinci yarı %    -1  yılda 2.1 kez portföy değişimi
+   3 yılın kaybedenleri (5)        toplam %    280  en büyük düşüş % -63  ilk yarı %   800  ikinci yarı %   -58  yılda 1.9 kez portföy değişimi
+   Hepsi eşit ağırlık              toplam %    575  en büyük düşüş % -28  ilk yarı %   570  ikinci yarı %     1  yılda 0.5 kez portföy değişimi
+   Hisseler bugünden seçildiği için al-tut ve sepet sonuçları olduğundan iyi görünür. 11 satırın en iyisini
+   seçmek şans payı taşır: iki yarıda da faizi geçmeyen satıra güvenmeyin.
+
+Bitti (7 dk). Geçmiş sonuçlar geleceği garanti etmez; yatırım tavsiyesi değildir.

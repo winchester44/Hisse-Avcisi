@@ -29,6 +29,8 @@ from datetime import datetime, time, timedelta
 import numpy as np
 import pandas as pd
 
+from price_guard import clean_prices
+
 BAR_MINUTES = 5
 TR_DAYS = ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"]
 
@@ -87,7 +89,7 @@ def clean_session(df: pd.DataFrame, market: str, now: datetime | None = None) ->
     cfg = SESSIONS[market]
     df = _flatten(df).copy()
     keep = [c for c in ["Open", "High", "Low", "Close", "Volume"] if c in df.columns]
-    df = df[keep].dropna(subset=["Open", "High", "Low", "Close"])
+    df = clean_prices(df[keep].dropna(subset=["Open", "High", "Low", "Close"]))
     if df.empty:
         return df
     idx = df.index
@@ -136,7 +138,7 @@ def fetch_daily_many(tickers: list[str], period: str = "6mo") -> dict:
     for tk in tickers:
         try:
             sub = raw[tk] if isinstance(raw.columns, pd.MultiIndex) else raw
-            out[tk] = _flatten(sub).dropna(subset=["Close"])
+            out[tk] = clean_prices(_flatten(sub).dropna(subset=["Close"]))
         except Exception:
             out[tk] = pd.DataFrame()
     return out
@@ -568,6 +570,31 @@ def check_order(order: dict, rules: RiskRules, today_trades: list[dict],
             f"{rules.entry_start.strftime('%H:%M')}-{rules.entry_end.strftime('%H:%M')}")
     ok = all(c["Sonuç"] == "Geçti" for c in checks)
     return ok, checks
+
+
+GATE_MIN_TRADES, GATE_MIN_T, GATE_MIN_PAPER = 30, 2.0, 20
+
+
+def real_money_gate(bt_trades: pd.DataFrame, journal: list[dict], market: str) -> tuple[bool, list[dict]]:
+    """Plan gerçek parayla girilebilir mi? Ölçütler sabittir; sonuca göre gevşetilmemelidir.
+
+    1) Aynı ayarlarla ORB geçmiş testi: en az 30 işlem, komisyon dahil ortalama R > 0 ve t >= 2.
+    2) Paper defteri: bu piyasada en az 20 kapalı işlem ve toplamda kâr.
+    Geçmek kazanç garantisi değildir; 30 hissede denenirse şansla geçen de çıkar."""
+    r = bt_trades["R"].astype(float) if bt_trades is not None and len(bt_trades) else pd.Series(dtype=float)
+    n, mean = len(r), float(r.mean()) if len(r) else 0.0
+    sd = float(r.std()) if n > 1 else 0.0
+    t = mean / (sd / n ** 0.5) if sd > 0 else 0.0
+    closed = [x for x in journal if x.get("market") == market and x.get("status") == "kapalı"]
+    pnl = sum(x.get("pnl", 0.0) for x in closed)
+    rows = [("Geçmiş testte işlem sayısı", n >= GATE_MIN_TRADES, f"{n} / en az {GATE_MIN_TRADES}"),
+            ("Geçmiş testte kazanç (komisyon dahil)", mean > 0 and t >= GATE_MIN_T,
+             f"İşlem başı {mean:+.2f}R, t = {t:.1f} / en az {GATE_MIN_T:.0f}"),
+            ("Paper defterinde işlem sayısı", len(closed) >= GATE_MIN_PAPER,
+             f"{len(closed)} kapalı işlem / en az {GATE_MIN_PAPER}"),
+            ("Paper defterinde kazanç", bool(closed) and pnl > 0, f"Toplam {pnl:+,.2f} {SESSIONS[market]['currency']}")]
+    return all(ok for _, ok, _ in rows), [{"Kural": k, "Sonuç": "Geçti" if ok else "Kaldı", "Ayrıntı": d}
+                                          for k, ok, d in rows]
 
 
 # ─────────────────────────────────────────────────────────────────────────────

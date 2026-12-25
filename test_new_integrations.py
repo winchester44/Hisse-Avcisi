@@ -54,7 +54,7 @@ from advanced_finai_engine import BullBearDebateEngine
 debate_res = BullBearDebateEngine.generate_debate("THYAO.IS", mock_df, mock_info)
 print(f"Boğa Gücü: %{debate_res['bull_side']['power_score']} | Ayı Gücü: %{debate_res['bear_side']['power_score']}")
 print(f"Hakem Kararı: {debate_res['referee_verdict']['decision']}")
-print(f"Risk/Ödül Oranı: {debate_res['referee_verdict']['risk_reward_ratio']}")
+print(f"Son 60 gün aralığı: {debate_res['referee_verdict']['range_60d']}")
 
 print("\n=== 4. FINROBOT DUPONT & KURUMSAL SAĞLIK TESTİ ===")
 from advanced_finai_engine import FinRobotCorporateEngine

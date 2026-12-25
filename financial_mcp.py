@@ -2,15 +2,30 @@ import asyncio
 import os
 import json
 import argparse
+from contextlib import asynccontextmanager
 from dotenv import load_dotenv
 from mcp import ClientSession
-from mcp.client.streamable_http import streamablehttp_client
+import mcp.client.streamable_http as _http
 
 # Load environment variables
 load_dotenv()
 
 API_KEY = os.getenv("FINANCIAL_DATASETS_API_KEY")
 SERVER_URL = os.getenv("FINANCIAL_DATASETS_URL", "https://mcp.financialdatasets.ai/api")
+
+@asynccontextmanager
+async def _connect():
+    """mcp 1.x (streamablehttp_client) ve 2.x (streamable_http_client) ile bağlanır."""
+    headers = {"X-API-KEY": API_KEY}
+    if hasattr(_http, 'streamablehttp_client'):
+        async with _http.streamablehttp_client(SERVER_URL, headers=headers) as streams:
+            yield streams
+    else:
+        import httpx2
+        async with httpx2.AsyncClient(headers=headers, timeout=30, follow_redirects=True) as client:
+            async with _http.streamable_http_client(SERVER_URL, http_client=client) as streams:
+                yield streams
+
 
 async def call_financial_tool(tool_name, tool_args):
     """
@@ -20,11 +35,8 @@ async def call_financial_tool(tool_name, tool_args):
         return {"error": "FINANCIAL_DATASETS_API_KEY not found in .env file"}
 
     try:
-        async with streamablehttp_client(
-            SERVER_URL,
-            headers={"X-API-KEY": API_KEY},
-        ) as streams:
-            read_stream, write_stream, _ = streams
+        async with _connect() as streams:
+            read_stream, write_stream = streams[0], streams[1]
             async with ClientSession(read_stream, write_stream) as session:
                 await session.initialize()
                 
@@ -35,6 +47,9 @@ async def call_financial_tool(tool_name, tool_args):
                 
                 result = await session.call_tool(tool_name, tool_args)
                 
+                if getattr(result, 'is_error', getattr(result, 'isError', False)):
+                    return {"error": " ".join(c.text for c in result.content if hasattr(c, 'text'))}
+
                 # Check if result has content
                 if hasattr(result, 'content'):
                     # The content is usually a list of TextContent or ImageContent

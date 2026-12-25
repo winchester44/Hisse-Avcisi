@@ -178,3 +178,4 @@ pending_orders.json
 
 # BASLAT.bat son basarili kurulum damgasi
 .requirements_kurulu.txt
+.extension_token

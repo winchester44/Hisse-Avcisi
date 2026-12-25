@@ -1,0 +1,109 @@
+ABD KURAL TESTİ — 22.12.2026 11:35
+
+1) ENDEKS KURALLARI (temettü dahil, her işlemde %0,1 masraf, nakit bono faizinde, vergi hariç)
+
+   SPY (S&P 500): 27.01.1994 – 21.12.2026
+   Al-tut                        yıllık % 10.6   en büyük düşüş % -55   Sharpe  0.50 (ilk yarı  0.27, ikinci  0.79)   
+   200 gün trend (ayda bir bak)  yıllık %  9.9   en büyük düşüş % -25   Sharpe  0.61 (ilk yarı  0.61, ikinci  0.61)   yılda  0.6 alım   şansı geçme % 97
+   12 ay momentum (ayda bir bak) yıllık % 11.0   en büyük düşüş % -34   Sharpe  0.61 (ilk yarı  0.54, ikinci  0.68)   yılda  0.3 alım   şansı geçme % 97
+   Altın kesişim 50/200          yıllık %  9.9   en büyük düşüş % -34   Sharpe  0.58 (ilk yarı  0.58, ikinci  0.57)   yılda  0.5 alım   şansı geçme % 94
+   RSI-2 dip alımı               yıllık %  5.3   en büyük düşüş % -15   Sharpe  0.44 (ilk yarı  0.63, ikinci  0.25)   yılda  8.1 alım   şansı geçme %100
+   Oynaklık artınca azalt        yıllık %  9.8   en büyük düşüş % -46   Sharpe  0.53 (ilk yarı  0.27, ikinci  0.86)   yılda  0.6 alım   şansı geçme % 93
+   Kasım-Nisan tut, yaz sat      yıllık %  7.7   en büyük düşüş % -35   Sharpe  0.44 (ilk yarı  0.35, ikinci  0.53)   yılda  1.0 alım   şansı geçme % 96
+   Ay dönümü (4 gün)             yıllık %  3.0   en büyük düşüş % -27   Sharpe  0.11 (ilk yarı  0.06, ikinci  0.17)   yılda 12.0 alım   şansı geçme % 91
+   Gece tut, gündüz sat          yıllık %-33.6   en büyük düşüş %-100   Sharpe -3.98 (ilk yarı -4.06, ikinci -3.91)   
+
+   QQQ (Nasdaq 100): 08.03.2000 – 21.12.2026
+   Al-tut                        yıllık %  7.7   en büyük düşüş % -83   Sharpe  0.34 (ilk yarı  0.01, ikinci  0.82)   
+   200 gün trend (ayda bir bak)  yıllık %  8.9   en büyük düşüş % -40   Sharpe  0.47 (ilk yarı  0.15, ikinci  0.78)   yılda  0.8 alım   şansı geçme % 95
+   12 ay momentum (ayda bir bak) yıllık %  9.9   en büyük düşüş % -42   Sharpe  0.49 (ilk yarı  0.16, ikinci  0.80)   yılda  0.4 alım   şansı geçme % 93
+   Altın kesişim 50/200          yıllık % 10.5   en büyük düşüş % -36   Sharpe  0.53 (ilk yarı  0.29, ikinci  0.76)   yılda  0.6 alım   şansı geçme % 98
+   RSI-2 dip alımı               yıllık %  3.8   en büyük düşüş % -15   Sharpe  0.26 (ilk yarı  0.25, ikinci  0.26)   yılda  8.0 alım   şansı geçme % 97
+   Oynaklık artınca azalt        yıllık %  8.4   en büyük düşüş % -79   Sharpe  0.39 (ilk yarı  0.07, ikinci  0.89)   yılda  0.6 alım   şansı geçme % 97
+   Kasım-Nisan tut, yaz sat      yıllık %  3.7   en büyük düşüş % -65   Sharpe  0.19 (ilk yarı  0.03, ikinci  0.40)   yılda  1.0 alım   şansı geçme % 36
+   Ay dönümü (4 gün)             yıllık %  1.9   en büyük düşüş % -29   Sharpe  0.06 (ilk yarı  0.06, ikinci  0.07)   yılda 12.0 alım   şansı geçme % 77
+   Gece tut, gündüz sat          yıllık %-33.2   en büyük düşüş %-100   Sharpe -2.89 (ilk yarı -2.87, ikinci -2.94)   
+
+   KARAR (ölçütler sonuç görülmeden önce belirlendi)
+   Kalıcı üstünlük = SPY ve QQQ'da, iki yarıda da Sharpe al-tut'tan yüksek ve zamanlama şansın %95'inden iyi
+   Getiri artışı   = SPY ve QQQ'da yıllık getiri al-tut'tan yüksek
+   Düşüşü azaltma  = SPY ve QQQ'da en büyük düşüş al-tut'tan en az dörtte bir sığ (kısmen nakitte durmanın sonucudur)
+   200 gün trend (ayda bir bak)  kalıcı üstünlük: KALDI   getiri artışı: KALDI   düşüşü azaltma: GEÇTİ
+   12 ay momentum (ayda bir bak) kalıcı üstünlük: KALDI   getiri artışı: GEÇTİ   düşüşü azaltma: GEÇTİ
+   Altın kesişim 50/200          kalıcı üstünlük: KALDI   getiri artışı: KALDI   düşüşü azaltma: GEÇTİ
+   RSI-2 dip alımı               kalıcı üstünlük: KALDI   getiri artışı: KALDI   düşüşü azaltma: GEÇTİ
+   Oynaklık artınca azalt        kalıcı üstünlük: KALDI   getiri artışı: KALDI   düşüşü azaltma: KALDI
+   Kasım-Nisan tut, yaz sat      kalıcı üstünlük: KALDI   getiri artışı: KALDI   düşüşü azaltma: KALDI
+   Ay dönümü (4 gün)             kalıcı üstünlük: KALDI   getiri artışı: KALDI   düşüşü azaltma: GEÇTİ
+   Gece tut, gündüz sat          kalıcı üstünlük: KALDI   getiri artışı: KALDI   düşüşü azaltma: KALDI
+
+   İkili momentum (SPY / yurt dışı / tahvil), 29.09.2004'den beri: yıllık %8.9, SPY %10.9   düşüş %-34 / %-55
+   Sharpe 0.51 / 0.55   (ilk yarı 0.61 / 0.43, ikinci yarı 0.41 / 0.69)
+
+2) HAZIR FAKTÖR FONLARI (gerçek fon getirisi, SPY ile aynı tarihlerde)
+   MTUM (momentum      ) 04.2013'den beri yıllık % 14.3, SPY % 14.0   düşüş % -34 / % -34   Sharpe 0.66 / 0.75   farkta t =  0.39   SPY'yi geçtiği yarı: 1/2
+   QUAL (kalite        ) 07.2013'den beri yıllık % 13.1, SPY % 13.5   düşüş % -34 / % -34   Sharpe 0.70 / 0.72   farkta t = -0.40   SPY'yi geçtiği yarı: 1/2
+   VLUE (değer         ) 04.2013'den beri yıllık % 12.8, SPY % 14.0   düşüş % -39 / % -34   Sharpe 0.64 / 0.75   farkta t = -0.32   SPY'yi geçtiği yarı: 1/2
+   USMV (düşük oynaklık) 10.2011'den beri yıllık % 11.7, SPY % 14.6   düşüş % -33 / % -34   Sharpe 0.77 / 0.80   farkta t = -1.65   SPY'yi geçtiği yarı: 1/2
+
+3) MOMENTUM SEPETİ (son 12 ayın, son ay hariç, en güçlü 20 hissesi; ayda bir değişim)
+   169/174 hisse indi
+   Dönem 02.01.2004 – 21.12.2026, 276 ay; her ay ortalama 100 hisse arasından seçim
+
+1) SONUÇ (komisyon %0,1 + kayma)
+   En güçlü 20                  yıllık %  11.1   en büyük düşüş (ay sonu) % -54   ilk yarı yıllık %   8.0   ikinci yarı yıllık %  14.2
+   Hepsine eşit ağırlık         yıllık %  11.9   en büyük düşüş (ay sonu) % -52   ilk yarı yıllık %  10.2   ikinci yarı yıllık %  13.7
+   ABD hazine bonosu            yıllık %   1.7   en büyük düşüş (ay sonu) %   0   ilk yarı yıllık %   1.3   ikinci yarı yıllık %   2.2
+   Yılda ortalama 3.2 kez portföy değişiyor.
+
+2) YIL YIL (%)
+   2004   en güçlü 20      16   eşit ağırlık      14   faiz     1
+   2005   en güçlü 20      26   eşit ağırlık      12   faiz     3
+   2006   en güçlü 20      10   eşit ağırlık      14   faiz     5
+   2007   en güçlü 20      23   eşit ağırlık       9   faiz     4
+   2008   en güçlü 20     -41   eşit ağırlık     -35   faiz     1
+   2009   en güçlü 20       7   eşit ağırlık      34   faiz     0
+   2010   en güçlü 20      17   eşit ağırlık      17   faiz     0
+   2011   en güçlü 20     -13   eşit ağırlık       0   faiz     0
+   2012   en güçlü 20      19   eşit ağırlık      18   faiz     0
+   2013   en güçlü 20      33   eşit ağırlık      34   faiz     0
+   2014   en güçlü 20      19   eşit ağırlık      15   faiz     0
+   2015   en güçlü 20       6   eşit ağırlık      -3   faiz     0
+   2016   en güçlü 20       7   eşit ağırlık      21   faiz     0
+   2017   en güçlü 20      34   eşit ağırlık      23   faiz     1
+   2018   en güçlü 20      -4   eşit ağırlık      -8   faiz     2
+   2019   en güçlü 20      23   eşit ağırlık      33   faiz     2
+   2020   en güçlü 20      17   eşit ağırlık      13   faiz     0
+   2021   en güçlü 20      21   eşit ağırlık      29   faiz     0
+   2022   en güçlü 20       5   eşit ağırlık      -5   faiz     2
+   2023   en güçlü 20      11   eşit ağırlık      16   faiz     5
+   2024   en güçlü 20      21   eşit ağırlık      15   faiz     5
+   2025   en güçlü 20      11   eşit ağırlık      19   faiz     4
+   2026   en güçlü 20      19   eşit ağırlık      15   faiz     4
+   Eşit ağırlığı geçtiği yıl: 12/23   faizi geçtiği yıl: 20/23
+
+3) ŞANS TESTİ (5000 rastgele 20 hisselik sepet, aynı sıklıkta değişim)
+   Rastgele sepetler yıllık: tipik %9.7 (%5-%95: 7.9 – 11.7).  Kural rastgele sepetlerin %88.0 kadarını geçti.
+   Eşit ağırlığa fark: yılda -0.6 puan, t = -0.27, %95 aralık -5.1 ile +3.7 puan
+
+4) AYARLARA BAĞLI MI? (18 yakın ayar; en iyisini seçmek için değil)
+    5 hisse: 6 ay %12  6 ay (son ay hariç) %15  9 ay %16  9 ay (son ay hariç) %13  12 ay %17  12 ay (son ay hariç) %16
+   10 hisse: 6 ay %13  6 ay (son ay hariç) %12  9 ay %15  9 ay (son ay hariç) %13  12 ay %13  12 ay (son ay hariç) %13
+   20 hisse: 6 ay %11  6 ay (son ay hariç) %10  9 ay %12  9 ay (son ay hariç) %10  12 ay %12  12 ay (son ay hariç) %11
+   Eşit ağırlığı geçen ayar: 13/18
+
+5) TEK HİSSEYE BAĞLI MI?
+   NVDA hiç olmasaydı: yıllık %10.0, eşit ağırlık %11.7
+   NVDA, MU, AAPL hiç olmasaydı: yıllık %8.4, eşit ağırlık %11.2
+
+KARAR (ölçütler sonuç görülmeden önce belirlendi)
+   KALDI  Rastgele sepetlerin en az %95'ini geçti
+   KALDI  Eşit ağırlığa farkta t en az 2
+   KALDI  İki yarıda da eşit ağırlığı geçti
+   GEÇTİ  İki yarıda da faizi geçti
+   KALDI  18 yakın ayarın en az 14'ü eşit ağırlığı geçti
+   KALDI  En çok kazandıran 3 hisse olmadan da eşit ağırlığı geçti
+   SONUÇ: 6 ölçütün 1 tanesi geçti. Kural güvenilir sayılmaz, uygulamaya sinyal olarak eklenmemeli.
+
+Eksik kalan: borsadan çıkan hisseler Yahoo'da yok (3. bölüm biraz iyimserdir); vergi ve dolar/TL kuru hesaba katılmadı.
+Bitti (3 dk). Geçmiş sonuçlar geleceği garanti etmez; yatırım tavsiyesi değildir.

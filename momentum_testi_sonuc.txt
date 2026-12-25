@@ -1,0 +1,54 @@
+EN GÜÇLÜ 5 HİSSE TESTİ — 22.12.2026 10:41
+   129 hisse indi
+   Günlük sınırı aşan 35 fiyat sıçraması bölünme sayılıp düzeltildi.
+   Dönem 02.01.2012 – 22.12.2026, 180 ay; her ay ortalama 99 hisse arasından seçim
+
+1) SONUÇ (komisyon %0,1 + kayma)
+   En güçlü 5                   yıllık %  22.9   en büyük düşüş (ay sonu) % -66   ilk yarı yıllık %  28.7   ikinci yarı yıllık %  17.3
+   Hepsine eşit ağırlık         yıllık %  29.6   en büyük düşüş (ay sonu) % -30   ilk yarı yıllık %  15.2   ikinci yarı yıllık %  45.9
+   TL para piyasası (varsayım)  yıllık %  13.7   en büyük düşüş (ay sonu) %   0   ilk yarı yıllık %   7.4   ikinci yarı yıllık %  20.3
+   Yılda ortalama 4.3 kez portföy değişiyor.
+
+2) YIL YIL (%)
+   2012   en güçlü 5      12   eşit ağırlık      43   faiz     5
+   2013   en güçlü 5      16   eşit ağırlık      -9   faiz     4
+   2014   en güçlü 5      65   eşit ağırlık      39   faiz     7
+   2015   en güçlü 5      65   eşit ağırlık       5   faiz     6
+   2016   en güçlü 5     -31   eşit ağırlık      16   faiz     6
+   2017   en güçlü 5     196   eşit ağırlık      49   faiz     6
+   2018   en güçlü 5     -27   eşit ağırlık     -24   faiz    12
+   2019   en güçlü 5     145   eşit ağırlık      73   faiz    16
+   2020   en güçlü 5      37   eşit ağırlık      88   faiz     8
+   2021   en güçlü 5     -14   eşit ağırlık      17   faiz    14
+   2022   en güçlü 5     107   eşit ağırlık     236   faiz    10
+   2023   en güçlü 5      22   eşit ağırlık      28   faiz    15
+   2024   en güçlü 5      34   eşit ağırlık      40   faiz    39
+   2025   en güçlü 5      -9   eşit ağırlık       7   faiz    35
+   2026   en güçlü 5     -54   eşit ağırlık     -19   faiz    29
+   Eşit ağırlığı geçtiği yıl: 5/15   faizi geçtiği yıl: 9/15
+
+3) ŞANS TESTİ (5000 rastgele 5 hisselik sepet, aynı sıklıkta değişim)
+   Rastgele sepetler yıllık: tipik %23.0 (%5-%95: 15.0 – 32.6).  Kural rastgele sepetlerin %48.8 kadarını geçti.
+   Eşit ağırlığa fark: yılda -0.1 puan, t = -0.01, %95 aralık -17.6 ile +18.8 puan
+
+4) AYARLARA BAĞLI MI? (18 yakın ayar; en iyisini seçmek için değil)
+    5 hisse: 6 ay %8  6 ay (son ay hariç) %15  9 ay %22  9 ay (son ay hariç) %13  12 ay %20  12 ay (son ay hariç) %23
+   10 hisse: 6 ay %18  6 ay (son ay hariç) %22  9 ay %27  9 ay (son ay hariç) %23  12 ay %29  12 ay (son ay hariç) %28
+   20 hisse: 6 ay %26  6 ay (son ay hariç) %27  9 ay %31  9 ay (son ay hariç) %32  12 ay %29  12 ay (son ay hariç) %29
+   Eşit ağırlığı geçen ayar: 2/18
+
+5) TEK HİSSEYE BAĞLI MI?
+   AFYON hiç olmasaydı: yıllık %19.2, eşit ağırlık %29.5
+   AFYON, BRSAN, SASA hiç olmasaydı: yıllık %12.5, eşit ağırlık %29.0
+
+KARAR (ölçütler sonuç görülmeden önce belirlendi)
+   KALDI  Rastgele sepetlerin en az %95'ini geçti
+   KALDI  Eşit ağırlığa farkta t en az 2
+   KALDI  İki yarıda da eşit ağırlığı geçti
+   KALDI  İki yarıda da faizi geçti
+   KALDI  18 yakın ayarın en az 14'ü eşit ağırlığı geçti
+   KALDI  En çok kazandıran 3 hisse olmadan da eşit ağırlığı geçti
+   SONUÇ: 6 ölçütün 0 tanesi geçti. Kural güvenilir sayılmaz, uygulamaya sinyal olarak eklenmemeli.
+
+Eksik kalan: Yahoo borsadan çıkarılmış hisseleri vermez; bu yüzden bütün hisse sonuçları biraz iyimserdir.
+Bitti (2 dk). Geçmiş sonuçlar geleceği garanti etmez; yatırım tavsiyesi değildir.

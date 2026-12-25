@@ -1055,6 +1055,15 @@ def run_quant_ai_analysis(df: pd.DataFrame, sentiment_score: float = 0.0) -> dic
         suggested_sl = round(sl_pivot, 4)
         suggested_tp = round(tp_pivot, 4)
 
+    # Pivot ve kanal seviyeleri fiyatın ters tarafında kalabilir: ör. fiyat kanal tavanını kırdığında
+    # eski tavan artık hedef olamaz. Böyle bir seviye ATR ile yeniden hesaplanır (stop 2, hedef 3 ATR).
+    unit = atr if atr > 0 else price * 0.02
+    side = -1 if consensus == "SELL" else 1
+    if (price - suggested_sl) * side <= 0:
+        suggested_sl = round(price - side * 2.0 * unit, 4)
+    if (suggested_tp - price) * side <= 0:
+        suggested_tp = round(price + side * 3.0 * unit, 4)
+
     # Risk-reward ratio
     risk   = abs(price - suggested_sl)
     reward = abs(suggested_tp - price)
@@ -1080,12 +1089,12 @@ def run_quant_ai_analysis(df: pd.DataFrame, sentiment_score: float = 0.0) -> dic
         bullish_list = ", ".join(bull_strategies) if bull_strategies else "momentum faktörleri"
         summary = (f"On iki strateji modülünden {bull_count}'i yukarı yönlü sinyal üretiyor "
                    f"({bullish_list}). {market_regime} piyasa rejimi altında "
-                   f"fiyat destek seviyesine yakın ve haber duygusu {sent_label.lower()}.")
+                   f"haber duygusu {sent_label.lower()}.")
     elif consensus == "SELL":
         bearish_list = ", ".join(bear_strategies) if bear_strategies else "momentum faktörleri"
         summary = (f"On iki strateji modülünden {bear_count}'i aşağı yönlü sinyal üretiyor "
                    f"({bearish_list}). {market_regime} piyasa rejimi altında "
-                   f"fiyat direnç seviyesine yakın ve haber duygusu {sent_label.lower()}.")
+                   f"haber duygusu {sent_label.lower()}.")
     else:
         summary = (f"Stratejiler arasında güçlü bir uzlaşı bulunmuyor ({bull_count} yukarı, "
                    f"{bear_count} aşağı, {neut_count} nötr sinyal). "
@@ -1154,6 +1163,39 @@ def run_quant_ai_analysis(df: pd.DataFrame, sentiment_score: float = 0.0) -> dic
         }
     }
     return result
+
+
+HISTORY_WINDOW = 520  # geçmişteki bir gün hesaplanırken motora verilen bar sayısı (~2 yıl)
+
+
+def quant_ai_history(df: pd.DataFrame, start=None, progress=None) -> pd.DataFrame:
+    """Canlı motoru (run_quant_ai_analysis) geçmişteki her gün için, yalnızca o güne kadarki veriyle çalıştırır.
+
+    Backtest bu fonksiyonu kullanır; böylece sınanan sinyal ekranda görünen sinyalin aynısıdır.
+    Geçmişe dönük haber toplanamadığı için haber duygusu oyu 0'dır.
+
+    df       : calculate_technical_indicators() çıktısı. Momentum 13 ay geriye baktığı için
+               start'tan önce de veri bulunmalıdır; yoksa ilk günlerde momentum nötr kalır.
+    start    : ilk sinyal tarihi (None = tüm veri). progress: 0-1 arası oran alan fonksiyon.
+    Dönüş    : signal, confidence, stop_loss, take_profit, bull, bear ve vote_* sütunları.
+    """
+    first = 0 if start is None else int(df.index.searchsorted(pd.Timestamp(start)))
+    rows = []
+    for k in range(first, len(df)):
+        res = run_quant_ai_analysis(df.iloc[max(0, k + 1 - HISTORY_WINDOW):k + 1])
+        votes = res.get("_detail", {}).get("votes", {})
+        risk = res["risk_management"]
+        row = {"signal": res["consensus_signal"], "confidence": res["confidence_score"],
+               "stop_loss": risk["suggested_stop_loss"], "take_profit": risk["suggested_take_profit"],
+               "bull": votes.get("total_bull", 0), "bear": votes.get("total_bear", 0)}
+        row.update({f"vote_{name}": v for name, v in votes.items() if not name.startswith("total_")})
+        rows.append(row)
+        if progress is not None and k % 25 == 0:
+            progress((k - first + 1) / (len(df) - first))
+    out = pd.DataFrame(rows, index=df.index[first:])
+    vote_cols = [c for c in out.columns if c.startswith("vote_")]
+    out[vote_cols] = out[vote_cols].fillna(0).astype(int)
+    return out
 
 
 def _error_signal(msg: str) -> dict:

@@ -35,6 +35,7 @@ class LegendaryInvestorsEngine:
         pe = info.get('trailingPE') or info.get('forwardPE') or 0.0
         pb = info.get('priceToBook') or 0.0
         roe = (info.get('returnOnEquity') or 0.0) * 100.0
+        has_roe = info.get('returnOnEquity') is not None
         profit_margin = (info.get('profitMargins') or 0.0) * 100.0
         debt_to_equity = info.get('debtToEquity') or 0.0
         current_ratio = info.get('currentRatio') or 0.0
@@ -47,9 +48,13 @@ class LegendaryInvestorsEngine:
         # 1. Warren Buffett: Moat, yüksek ROE, düşük borç, istikrarlı nakit akışı
         buffett_score = 50
         buffett_reasons = []
-        if roe >= 15.0:
+        if not has_roe:
+            buffett_reasons.append("Özkaynak karlılığı verisi yok.")
+        elif roe >= 15.0:
             buffett_score += 25
             buffett_reasons.append(f"Özkaynak Karlılığı (%{roe:.1f}) yüksek, güçlü ekonomik hendek (moat) işareti.")
+        elif 0 < roe < 10.0:
+            buffett_reasons.append(f"Özkaynak Karlılığı (%{roe:.1f}) düşük; puan verilmedi.")
         elif roe > 0:
             buffett_score += 5
             buffett_reasons.append(f"Özkaynak Karlılığı (%{roe:.1f}) makul ancak olağanüstü değil.")
@@ -134,6 +139,24 @@ class LegendaryInvestorsEngine:
             munger_reasons.append("İş modeli veya çarpan dengesi Munger rasyonellik filtresinde orta düzeyde.")
         munger_signal = "BULLISH" if munger_score >= 65 else ("BEARISH" if munger_score <= 40 else "NEUTRAL")
 
+        # Sınırda: eşiği 5 puandan az farkla geçen karar, oranlar biraz oynasa değişir
+        def _near(signal, score, bull_at):
+            return (signal == "BULLISH" and score - bull_at < 5) or (signal == "BEARISH" and 40 - score < 5)
+
+        borderline = {
+            "Warren Buffett": _near(buffett_signal, buffett_score, 70),
+            "Benjamin Graham": (_near(graham_signal, graham_score, 65)
+                                or (graham_signal == "BULLISH" and 21.4 <= graham_multiplier <= 22.5)),
+            "Peter Lynch": _near(lynch_signal, lynch_score, 65),
+            "Stanley Druckenmiller": _near(druck_signal, druck_score, 65),
+            "Charlie Munger": _near(munger_signal, munger_score, 65),
+        }
+        # Temel puana girmeyenler: biri fiyat trendine bakar, diğeri ilk ikisinin karışımıdır
+        not_counted = {
+            "Stanley Druckenmiller": "Temel puana girmez: yalnızca fiyat trendine bakar.",
+            "Charlie Munger": "Ayrı oy sayılmaz: Buffett ve Graham puanlarının karışımıdır.",
+        }
+
         investors = {
             "Warren Buffett": {
                 "signal": buffett_signal,
@@ -167,32 +190,104 @@ class LegendaryInvestorsEngine:
             }
         }
 
-        bull_count = sum(1 for inv in investors.values() if inv['signal'] == 'BULLISH')
-        bear_count = sum(1 for inv in investors.values() if inv['signal'] == 'BEARISH')
-        neutral_count = len(investors) - bull_count - bear_count
+        for name, inv in investors.items():
+            inv["borderline"] = borderline[name]
+            inv["counted"] = name not in not_counted
+            inv["note"] = not_counted.get(name, "")
 
-        avg_confidence = int(np.mean([inv['confidence'] for inv in investors.values()]))
-        if bull_count >= 3:
-            consensus_signal = "GÜÇLÜ AL / BOĞA"
-        elif bear_count >= 3:
-            consensus_signal = "GÜÇLÜ SAT / AYI"
-        elif bull_count > bear_count:
-            consensus_signal = "KONTROLLÜ AL / POZİTİF"
-        elif bear_count > bull_count:
-            consensus_signal = "TEMKİNLİ / DEFANSİF"
-        else:
-            consensus_signal = "NÖTR / İZLEMEDE KAL"
+        voters = [inv for inv in investors.values() if inv["counted"]]
+
+        def _label(signals):
+            bulls, bears = signals.count("BULLISH"), signals.count("BEARISH")
+            if bulls and bears:
+                return "karışık"
+            return "olumlu" if bulls >= 2 else "olumsuz" if bears >= 2 else "nötr"
+
+        signals = [inv["signal"] for inv in voters]
+        bull_count, bear_count = signals.count("BULLISH"), signals.count("BEARISH")
+        neutral_count = len(signals) - bull_count - bear_count
+        label = _label(signals)
+        # Sınırdaki oylar nötr sayılınca sonuç değişiyorsa genel sonuç da sınırdadır
+        is_borderline = (label in ("olumlu", "olumsuz")
+                         and _label(["NEUTRAL" if inv["borderline"] else inv["signal"] for inv in voters]) != label)
+        avg_confidence = int(np.mean([inv['confidence'] for inv in voters]))
+        consensus_signal = f"Temel puan: {label}" + (", sınırda" if is_borderline else "")
 
         return {
             "investors": investors,
             "consensus": {
                 "signal": consensus_signal,
+                "direction": {"olumlu": 1, "olumsuz": -1}.get(label, 0),
+                "borderline": is_borderline,
                 "bull_votes": bull_count,
                 "bear_votes": bear_count,
                 "neutral_votes": neutral_count,
                 "average_confidence": avg_confidence
             }
         }
+
+
+def summarize_signals(trend_up: int, trend_total: int, fundamental: Dict[str, Any],
+                      ml: Optional[Dict[str, Any]], kronos: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Bütün göstergeleri tek sonuçta toplar. Sınavını geçemeyen tahminler sayılmaz.
+
+    trend_up / trend_total: olumlu trend koşulu sayısı / bakılan koşul sayısı.
+    fundamental: analyze_stock()['consensus'] ya da None. ml: train_ml_model(return_details=True)
+    çıktısı ya da None. kronos: {'pct', 'test'} ya da None (çalıştırılmadı).
+    Dönüş: {'headline', 'detail', 'direction', 'rows': [{'name','text','direction'}]};
+    direction None ise satır sayılmamıştır.
+    """
+    rows, strong = [], []
+
+    def add(name, text, direction, solid=True):
+        rows.append({"name": name, "text": text, "direction": direction})
+        if direction and solid:
+            strong.append(direction)
+
+    if not trend_total:
+        add("Trend", "Yeterli veri yok", None)
+    else:
+        t_dir = 1 if trend_up == trend_total else -1 if trend_up == 0 else 0
+        add("Trend", {1: "Yükseliş", -1: "Düşüş", 0: "Karışık"}[t_dir]
+            + f" ({trend_total} koşulun {trend_up} tanesi olumlu)", t_dir)
+
+    if not fundamental:
+        add("Bilanço kuralları", "Veri yok", None)
+    else:
+        text = fundamental["signal"].replace("Temel puan: ", "").capitalize()
+        add("Bilanço kuralları", text, fundamental["direction"], solid=not fundamental["borderline"])
+
+    if not ml:
+        add("ML modeli", "Eğitilemedi, sayılmadı", None)
+    elif not ml["accuracy"] - ml["baseline_accuracy"] >= 3:
+        add("ML modeli", "Naif tahmini geçemedi, sayılmadı", None)
+    elif not ml["calibrated"]:
+        add("ML modeli", "Olasılık kalibre edilemedi, sayılmadı", None)
+    else:
+        diff = ml["up_prob"] - ml["base_rate"]
+        add("ML modeli", f"Yükseliş olasılığı ortalamaya göre {diff:+.0f} puan",
+            1 if diff >= 10 else -1 if diff <= -10 else 0)
+
+    if not kronos:
+        add("Kronos", "Çalıştırılmadı", None)
+    elif not kronos["test"].get("reliable"):
+        add("Kronos", "Sınanamadı, sayılmadı" if "n" not in kronos["test"]
+            else "Geçmiş sınamayı geçemedi, sayılmadı", None)
+    else:
+        add("Kronos", f"Tahmin {kronos['pct'] * 100:+.1f}%", 1 if kronos["pct"] > 0 else -1)
+
+    dirs = [r["direction"] for r in rows if r["direction"]]
+    direction = 0
+    if 1 in dirs and -1 in dirs:
+        headline = "Göstergeler çelişiyor, net sinyal yok"
+    elif len(strong) >= 2:
+        direction = strong[0]
+        headline = f"Göstergeler aynı yönde: {'olumlu' if direction > 0 else 'olumsuz'}"
+    else:
+        headline = "Net sinyal yok"
+    detail = ("Aynı yönü göstermeleri kazanç garantisi değildir." if direction else
+              "Bu ekrana bakarak yön tahmini yapmak için yeterli dayanak yok.")
+    return {"headline": headline, "detail": detail, "direction": direction, "rows": rows}
 
 
 # ==============================================================================
@@ -207,26 +302,34 @@ class BullBearDebateEngine:
         macd_sig = float(df['MACD_Signal'].iloc[-1]) if 'MACD_Signal' in df.columns else 0.0
         sma_50 = float(df['SMA_50'].iloc[-1]) if 'SMA_50' in df.columns else last_close
         sma_200 = float(df['SMA_200'].iloc[-1]) if 'SMA_200' in df.columns else last_close
-        vol_change = float((df['Volume'].iloc[-1] / (df['Volume'].rolling(20).mean().iloc[-1] + 1e-5) - 1) * 100)
+        # Bugünün mumu gün içinde yarımdır; hacmi tam günlerle karşılaştırılamaz, son tamamlanan gün alınır.
+        volume = df['Volume']
+        if len(volume) > 21 and pd.Timestamp(df.index[-1]).date() >= pd.Timestamp.now().date():
+            volume = volume.iloc[:-1]
+        vol_change = float((volume.iloc[-1] / (volume.tail(20).mean() + 1e-5) - 1) * 100)
 
         pe = info.get('trailingPE') or 0.0
-        roe = (info.get('returnOnEquity') or 0.0) * 100.0
+        roe = info['returnOnEquity'] * 100.0 if info.get('returnOnEquity') is not None else None
 
         bull_arguments = []
         bear_arguments = []
 
-        if last_close > sma_200:
+        if pd.isna(sma_200):
+            pass  # geçmiş kısa, ortalama hesaplanamadı
+        elif last_close > sma_200:
             bull_arguments.append(f"Fiyat 200 günlük hareketli ortalamanın ({sma_200:.2f}) üzerinde; uzun vadeli ana trend yukarı.")
         else:
             bear_arguments.append(f"Fiyat 200 günlük hareketli ortalamanın ({sma_200:.2f}) altında; uzun vadeli ayı piyasası baskısı sürüyor.")
 
-        if last_close > sma_50:
+        if pd.isna(sma_50):
+            pass  # geçmiş kısa, ortalama hesaplanamadı
+        elif last_close > sma_50:
             bull_arguments.append(f"Kısa vadeli 50 günlük ortalamanın ({sma_50:.2f}) üzerinde dinamik momentum korunuyor.")
         else:
             bear_arguments.append(f"50 günlük hareketli ortalama ({sma_50:.2f}) aşılamadı, kısa vadeli satış baskısı var.")
 
         if macd > macd_sig:
-            bull_arguments.append("MACD göstergesi sinyal çizgisini yukarı kesti (Pozitif momentum teyidi).")
+            bull_arguments.append("MACD sinyal çizgisinin üstünde (Alıcılı momentum sürüyor).")
         else:
             bear_arguments.append("MACD sinyal çizgisinin altında seyrediyor (Satıcılı güç devam ediyor).")
 
@@ -234,16 +337,17 @@ class BullBearDebateEngine:
             bull_arguments.append(f"RSI ({rsi:.1f}) aşırı satım bölgesinde; teknik tepki ve dipten dönüş ihtimali yüksek.")
         elif rsi > 70:
             bear_arguments.append(f"RSI ({rsi:.1f}) aşırı alım bölgesinde; kar realizasyonu ve düzeltme riski artmış durumda.")
-        else:
-            bull_arguments.append(f"RSI ({rsi:.1f}) sağlıklı bir yükseliş aralığında nefesleniyor.")
+        # 35-70 arası nötrdür, iki tarafa da yazılmaz
 
         if vol_change > 30:
             bull_arguments.append(f"İşlem hacmi 20 günlük ortalamanın %{vol_change:.1f} üzerinde; kurumsal ilgi teyit ediliyor.")
         elif vol_change < -30:
             bear_arguments.append(f"İşlem hacmi zayıf (Ortalamanın %{abs(vol_change):.1f} altında); hacimsiz fiyat hareketleri tuzağa açık.")
 
-        if roe >= 15.0:
-            bull_arguments.append(f"Özkaynak karlılığı (%{roe:.1f}) şirketin sektör ortalamasının üzerinde nakit ürettiğini gösteriyor.")
+        if roe is None:
+            pass  # veri yok
+        elif roe >= 15.0:
+            bull_arguments.append(f"Özkaynak karlılığı (%{roe:.1f}) yüksek; şirket özkaynağını verimli kullanıyor.")
         else:
             bear_arguments.append(f"Özkaynak karlılığı (%{roe:.1f}) düşük; sermaye verimliliği soru işaretleri barındırıyor.")
 
@@ -258,15 +362,19 @@ class BullBearDebateEngine:
         bull_pct = int((bull_score / total_pts) * 100) if total_pts > 0 else 50
         bear_pct = 100 - bull_pct
 
+        counts = f"{bull_score} olumlu, {bear_score} olumsuz madde var"
         if bull_pct >= 65:
-            verdict = "Boğa tezi belirgin şekilde baskın. Düzeltmeler alım fırsatı olarak değerlendirilebilir."
-            risk_reward = "1 : 2.5 (Avantajlı Risk/Ödül Oranı)"
+            verdict = f"Olumlu maddeler ağır basıyor ({counts})."
         elif bear_pct >= 65:
-            verdict = "Ayı tezi ağır basıyor. Yeni pozisyon alımından kaçınılmalı veya sıkı stop kullanılmalı."
-            risk_reward = "1 : 0.8 (Olumsuz Risk/Ödül Oranı)"
+            verdict = f"Olumsuz maddeler ağır basıyor ({counts})."
         else:
-            verdict = "Piyasa dengede ve kararsız. Net kırılım veya katalizör beklenmesi tavsiye edilir."
-            risk_reward = "1 : 1.4 (Dengeli Risk/Ödül Oranı)"
+            verdict = f"İki taraf birbirine yakın ({counts})."
+
+        # Risk/ödül oranı verilmez: giriş, stop ve hedef olmadan hesaplanamaz.
+        # Bunun yerine fiyatın son 60 gündeki yeri ölçülür.
+        recent = df.tail(60)
+        high_60 = float(recent['High'].max()) if 'High' in df.columns else float(recent['Close'].max())
+        low_60 = float(recent['Low'].min()) if 'Low' in df.columns else float(recent['Close'].min())
 
         return {
             "bull_side": {
@@ -281,7 +389,12 @@ class BullBearDebateEngine:
             },
             "referee_verdict": {
                 "decision": verdict,
-                "risk_reward_ratio": risk_reward,
+                "range_60d": {
+                    "high": high_60,
+                    "low": low_60,
+                    "to_high_pct": (high_60 / last_close - 1) * 100,
+                    "to_low_pct": (low_60 / last_close - 1) * 100,
+                },
                 "bull_weight": bull_pct,
                 "bear_weight": bear_pct
             }
@@ -502,20 +615,30 @@ class BerkshireMoatEngine:
                 "id": 9,
                 "kural": "Hissedar Dostu Sermaye Politikası (Temettü veya Geri Alım)",
                 "durum": div_yield > 0.0 or roe > 20.0,
-                "aciklama": f"Temettü verimi: %{div_yield:.1f}, yüksek ROE ile sermaye bileşimi."
+                "aciklama": f"Temettü verimi: %{div_yield:.2f}, ROE: %{roe:.1f} (Hedef: temettü ödemesi veya ROE > %20)"
             },
             {
                 "id": 10,
                 "kural": "Uzun Vadeli Ekonomik Hendek (Moat Dayanıklılığı)",
                 "durum": (roe >= 15.0 and margin >= 10.0),
-                "aciklama": "Marka gücü, ölçek ekonomisi veya pazar hakimiyeti korunuyor."
+                "aciklama": f"ROE %{roe:.1f} ve net marj %{margin:.1f} (Hedef: ROE >= %15 ve marj >= %10)"
             }
         ]
 
-        passed_count = sum(1 for item in checklist if item['durum'])
-        score = int((passed_count / len(checklist)) * 100)
+        # Verisi olmayan madde "Kaldı" sayılmaz: durum None olur ve puana girmez.
+        needs = {1: ('longBusinessSummary', 'sector'), 2: ('returnOnEquity',), 3: ('profitMargins',),
+                 4: ('debtToEquity',), 5: ('freeCashflow',), 6: ('currentRatio',), 7: ('trailingPE',),
+                 8: ('trailingPE', 'priceToBook'), 9: ('dividendYield',), 10: ('returnOnEquity', 'profitMargins')}
+        for item in checklist:
+            if any(info.get(k) is None for k in needs[item['id']]) and not item['durum']:
+                item['durum'], item['aciklama'] = None, "Veri yok; puana katılmadı."
+        scored = [item for item in checklist if item['durum'] is not None]
+        passed_count = sum(1 for item in scored if item['durum'])
+        score = int(passed_count / len(scored) * 100) if scored else 0
 
-        if score >= 80:
+        if len(scored) < 6:
+            rating = "YETERSİZ VERİ (Değerlendirilemedi)"
+        elif score >= 80:
             rating = "BERKSHIRE KALİTESİNDE (Mükemmel Şirket)"
         elif score >= 60:
             rating = "İYİ SEVİYE (Birkaç Eksikle Sağlam Şirket)"
@@ -527,7 +650,7 @@ class BerkshireMoatEngine:
         return {
             "score": score,
             "passed_rules": passed_count,
-            "total_rules": len(checklist),
+            "total_rules": len(scored),
             "rating": rating,
             "checklist": checklist
         }

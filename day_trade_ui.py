@@ -108,8 +108,8 @@ def _open_paper(market, ticker, trigger, limit, stop, target, shares):
     dt.open_trade(journal, market, ticker, limit, stop, target, shares, trigger=trigger)
     dt.save_journal(journal)
     st.session_state["dt_confirm"] = False
-    st.session_state["dt_opened"] = (f"{ticker} stop limit alış emri deftere yazıldı. Aynı emri Midas'ta "
-                                     "kendin girmelisin; defter, emri gelen fiyatlarla takip eder.")
+    st.session_state["dt_opened"] = (f"{ticker} stop limit alış emri paper deftere yazıldı. Defter, emri gelen "
+                                     "fiyatlarla takip eder; gerçek emir gönderilmez.")
 
 
 def _midas_card(ticker, market, trigger, limit, stop, target, shares, cfg):
@@ -300,7 +300,18 @@ def render_day_trade_desk(show_fig):
             st.markdown("##### Risk kapısı")
             st.dataframe(pd.DataFrame(checks), hide_index=True, width="stretch")
             if ok:
-                _midas_card(ticker, market, trigger, limit, stop, target, shares, cfg)
+                bt_trades, _ = dt.orb_backtest(_intraday(ticker, market), market, or_minutes, stop_mode, r_mult,
+                                               commission, limit_ticks=limit_ticks)
+                real_ok, real_checks = dt.real_money_gate(bt_trades, journal, market)
+                st.markdown("##### Gerçek para kapısı")
+                st.dataframe(pd.DataFrame(real_checks), hide_index=True, width="stretch")
+                if real_ok:
+                    st.warning("Ölçütler geçildi. Bu, kazanç garantisi değildir; çok sayıda hisse denendiyse "
+                               "şansla geçmiş olabilir. Küçük tutarla başlayın.")
+                    _midas_card(ticker, market, trigger, limit, stop, target, shares, cfg)
+                else:
+                    st.error("Bu plan gerçek parayla girilmemeli; Midas emir kartı bu yüzden gösterilmiyor. "
+                             "Planı paper deftere yazıp sonucunu izleyebilirsiniz.")
                 confirm = st.checkbox(f"{ticker.replace('.IS', '')} için {shares} adet stop limit alış "
                                       f"(tetik {trigger:.2f}, limit {limit:.2f}), zarar durdur {stop:.2f}, "
                                       f"kâr al {target:.2f} planını okudum ve onaylıyorum.", key="dt_confirm")

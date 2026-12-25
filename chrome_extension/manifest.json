@@ -1,17 +1,13 @@
 {
   "manifest_version": 3,
-  "name": "Borsa Claude v3 Veri Aktarıcı",
-  "version": "1.1",
-  "description": "Midas ve finans sitelerindeki anlık fiyat ve portföy verilerini lokal borsa uygulamasına aktarır.",
+  "name": "Hisse Avcısı Midas Yardımcısı",
+  "version": "2.0",
+  "description": "Midas'taki fiyatı yerel uygulamaya aktarır ve emir formunu doldurur. Emri göndermez.",
   "permissions": [
-    "activeTab",
     "storage"
   ],
   "host_permissions": [
-    "http://127.0.0.1:5000/*",
-    "http://localhost:5000/*",
-    "https://*.getmidas.com/*",
-    "https://app.getmidas.com/*"
+    "http://127.0.0.1:5000/*"
   ],
   "background": {
     "service_worker": "background.js"
@@ -19,13 +15,11 @@
   "content_scripts": [
     {
       "matches": [
-        "*://*.getmidas.com/*",
-        "*://app.getmidas.com/*",
-        "*://*.google.com/finance/*",
-        "*://finance.yahoo.com/*",
-        "*://*.tradingview.com/*"
+        "https://*.getmidas.com/*"
       ],
-      "js": ["content.js"],
+      "js": [
+        "content.js"
+      ],
       "run_at": "document_idle"
     }
   ],

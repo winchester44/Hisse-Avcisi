@@ -3,6 +3,8 @@ import numpy as np
 import yfinance as yf
 import streamlit as st
 
+from price_guard import clean_prices
+
 class IntradayMomentumEngine:
     """
     Beat the Market: An Effective Intraday Momentum Strategy (SPY)
@@ -29,7 +31,7 @@ class IntradayMomentumEngine:
             else:
                 df.columns = df.columns.droplevel(1)
         df.index.name = 'Datetime'
-        return df.dropna(subset=['Close'])
+        return clean_prices(df)
 
     def calculate_indicators(self, df):
         """Strateji için gerekli Noise Area ve VWAP hesaplamalarını yapar."""
@@ -45,8 +47,8 @@ class IntradayMomentumEngine:
         # 2. Daily Volatility (Son 14 gün) - Pozisyon büyüklüğü için
         daily_close = df['Close'].resample('D').last().dropna()
         daily_returns = daily_close.pct_change()
-        # Vektörel ffill ile dakikalık verilere yay
-        df['daily_vol'] = daily_returns.rolling(window=14).std().reindex(df.index, method='ffill')
+        # Vektörel ffill ile dakikalık verilere yay. shift(1): gün içinde o günün kapanışı henüz bilinmez
+        df['daily_vol'] = daily_returns.rolling(window=14).std().shift(1).reindex(df.index, method='ffill')
 
         # 3. Noise Area
         df['time'] = df.index.time
@@ -79,7 +81,12 @@ class IntradayMomentumEngine:
         return df
 
     def run_backtest(self, df, initial_balance=10000.0, commission=0.001):
-        """Intraday simülasyonu — vektörleştirilmiş sinyal üretimi + minimal döngü."""
+        """Intraday simülasyonu — vektörleştirilmiş sinyal üretimi + minimal döngü.
+
+        Kaldıraçla alınan borç öz sermayeye eklenmez: bakiye yalnızca pozisyonun kâr/zararı ve
+        komisyonlar kadar değişir. Öz sermaye biterse pozisyon kapatılır ve işlem durur.
+        Fiyat kayması ve borçlanma maliyeti dahil değildir.
+        """
         df = self.calculate_indicators(df)
         df = df.dropna(subset=['sigma', 'daily_vol'])
         
@@ -114,78 +121,49 @@ class IntradayMomentumEngine:
         leverages = np.minimum(self.max_leverage, self.target_vol / safe_vols)
 
         # ── State-machine döngüsü (sadece pozisyon geçişlerinde iş yapar) ────
-        balance     = float(initial_balance)
-        position    = 0.0
+        balance     = float(initial_balance)  # gerçekleşmiş öz sermaye
+        position    = 0.0                     # adet; short ise negatif
         entry_price = 0.0
         trade_log   = []
         equity_list = np.empty(n, dtype=np.float64)
+
+        def log(i, action, balance_text):
+            trade_log.append({
+                "Tarih": times[i].strftime("%H:%M %d.%m"),
+                "İşlem": action,
+                "Fiyat": f"{closes[i]:.2f}",
+                "Bakiye": balance_text
+            })
 
         for i in range(n):
             cp = closes[i]
 
             # --- POZİSYON ÇIKIŞ ---
-            if position > 0:  # Long'dayız
-                if cp < long_stops[i] or is_close[i]:
-                    reason = "STOP (Trailing)" if not is_close[i] else "GÜN SONU"
-                    balance = position * cp * (1 - commission)
-                    trade_log.append({
-                        "Tarih": times[i].strftime("%H:%M %d.%m"),
-                        "İşlem": reason,
-                        "Fiyat": f"{cp:.2f}",
-                        "Bakiye": f"${balance:,.2f}"
-                    })
+            if position != 0:
+                exit_fee   = abs(position) * cp * commission
+                exit_value = balance + position * (cp - entry_price) - exit_fee
+                stopped    = cp < long_stops[i] if position > 0 else cp > short_stops[i]
+                if exit_value <= 0 or stopped or is_close[i]:
+                    reason = ("SERMAYE TÜKENDİ" if exit_value <= 0 else
+                              "GÜN SONU" if is_close[i] else "STOP (Trailing)")
+                    balance  = max(exit_value, 0.0)
                     position = 0.0
+                    log(i, reason, f"${balance:,.2f}")
 
-            elif position < 0:  # Short'tayız
-                if cp > short_stops[i] or is_close[i]:
-                    reason = "STOP (Trailing)" if not is_close[i] else "GÜN SONU"
-                    p_val = abs(position) * (entry_price + (entry_price - cp)) * (1 - commission)
-                    balance = p_val
-                    trade_log.append({
-                        "Tarih": times[i].strftime("%H:%M %d.%m"),
-                        "İşlem": reason,
-                        "Fiyat": f"{cp:.2f}",
-                        "Bakiye": f"${balance:,.2f}"
-                    })
-                    position = 0.0
-
-            # --- POZİSYON GİRİŞ ---
-            if position == 0 and not is_close[i]:
-                if long_entry_signal[i]:  # LONG Giriş
-                    lev = leverages[i]
-                    shares = (balance * lev) / (cp * (1 + commission))
-                    position = shares
-                    entry_price = cp
-                    trade_log.append({
-                        "Tarih": times[i].strftime("%H:%M %d.%m"),
-                        "İşlem": "LONG GİRİŞ",
-                        "Fiyat": f"{cp:.2f}",
-                        "Bakiye": "Pozisyonda"
-                    })
-                    balance = 0.0
-
-                elif short_entry_signal[i]:  # SHORT Giriş
-                    lev = leverages[i]
-                    shares = (balance * lev) / (cp * (1 + commission))
-                    position = -shares
-                    entry_price = cp
-                    trade_log.append({
-                        "Tarih": times[i].strftime("%H:%M %d.%m"),
-                        "İşlem": "SHORT GİRİŞ",
-                        "Fiyat": f"{cp:.2f}",
-                        "Bakiye": "Pozisyonda"
-                    })
-                    balance = 0.0
+            # --- POZİSYON GİRİŞ --- (is_close barlarında giriş sinyali zaten yoktur)
+            if position == 0 and balance > 0 and (long_entry_signal[i] or short_entry_signal[i]):
+                lev    = leverages[i]
+                shares = (balance * lev) / (cp * (1 + commission))
+                position    = shares if long_entry_signal[i] else -shares
+                entry_price = cp
+                balance    -= shares * cp * commission
+                log(i, f"{'LONG' if position > 0 else 'SHORT'} GİRİŞ ({lev:.1f}x)", "Pozisyonda")
 
             # Equity curve takibi
-            if position != 0:
-                cur_val = abs(position) * cp if position > 0 else abs(position) * (entry_price + (entry_price - cp))
-                equity_list[i] = cur_val
-            else:
-                equity_list[i] = balance
+            equity_list[i] = balance + position * (cp - entry_price)
 
         return {
             "equity_curve": pd.Series(equity_list, index=df.index),
             "trade_log": trade_log,
-            "final_balance": balance if balance > 0 else equity_list[-1]
+            "final_balance": balance
         }, None

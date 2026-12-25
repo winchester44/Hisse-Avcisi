@@ -48,115 +48,109 @@ def _get_kronos_predictor():
         if kronos_path not in sys.path:
             sys.path.append(kronos_path)
         from model import Kronos, KronosTokenizer, KronosPredictor
-        tokenizer = KronosTokenizer.from_pretrained("NeoQuasar/Kronos-Tokenizer-base")
+        # Kronos-mini, Tokenizer-2k ile eğitildi (Kronos README model tablosu). Tokenizer-base yalnızca
+        # small/base modelleri içindir; mini ile kullanılırsa token'lar yanlış anlama gelir.
+        tokenizer = KronosTokenizer.from_pretrained("NeoQuasar/Kronos-Tokenizer-2k")
         model = Kronos.from_pretrained("NeoQuasar/Kronos-mini")
-        _KRONOS_PREDICTOR = KronosPredictor(model, tokenizer, max_context=512)
+        _KRONOS_PREDICTOR = KronosPredictor(model, tokenizer, max_context=2048)
     return _KRONOS_PREDICTOR
 
 
-def run_kronos_prediction(df: pd.DataFrame, horizon: int = 5, sentiment_score: float = None):
+_KRONOS_WINDOW = 90  # modele verilen geçmiş gün sayısı
+
+
+def _kronos_frame(df: pd.DataFrame) -> pd.DataFrame:
+    """OHLCV verisini Kronos'un beklediği küçük harfli, boşluksuz biçime çevirir."""
+    d = df.rename(columns={'Open': 'open', 'High': 'high', 'Low': 'low', 'Close': 'close', 'Volume': 'volume'})
+    if 'volume' not in d.columns:
+        d['volume'] = 0.0
+    d = d[['open', 'high', 'low', 'close', 'volume']].astype(float)
+    d['volume'] = d['volume'].fillna(0.0)
+    return d.dropna()
+
+
+def _kronos_scale(raw_close: float, window: pd.DataFrame, horizon: int) -> float:
+    """Modelin ham kapanış tahminini getiriye çevirir ve hissenin son oynaklığına göre ölçekler.
+
+    Modelin 90 günlük standart sapma cinsinden öngördüğü değişim, son 20 günün oynaklığıyla
+    çarpılır. Ölçekleme yönü değiştirmez, yalnızca büyüklüğü değiştirir.
     """
-    Kronos (Finansal Mum Cubugu Dili Modeli) ile fiyat tahmini yapar.
-    Orijinal ML (LightGBM) modeline alternatif veya destekleyici olarak calisir.
-    
-    Parameters
-    ----------
-    df : pd.DataFrame
-        OHLCV verileri (Close, Open, High, Low, Volume sutunları)
-    horizon : int
-        Tahmin edilecek gün sayısı
-    sentiment_score : float, optional
-        FinBERT'ten gelen duygu skoru (-1.0 ile +1.0 arası).
-        Pozitif = yükseliş beklentisi, Negatif = düşüş beklentisi.
-        Kronos tahmin pipeline'ına ek feature olarak enjekte edilir.
+    close = window['close']
+    delta_z = (raw_close - float(close.iloc[-1])) / (float(close.std()) + 1e-5)
+    daily_vol = float(close.pct_change().dropna().tail(20).std())
+    if not daily_vol > 0:
+        daily_vol = 0.02
+    pct = delta_z * daily_vol * np.sqrt(horizon)
+    # Günlük ±%10 fiyat limitinin izin verdiği aralık
+    return float(np.clip(pct, 0.90 ** horizon - 1.0, 1.10 ** horizon - 1.0))
+
+
+def _kronos_raw_closes(windows: list, futures: list, horizon: int) -> list:
+    """Her pencere için modelin ham kapanış tahminini (horizon'uncu gün) döndürür."""
+    out = []
+    for i in range(0, len(windows), 20):  # bellek için 20'lik gruplar
+        w, f = windows[i:i + 20], futures[i:i + 20]
+        preds = _get_kronos_predictor().predict_batch(
+            df_list=w, x_timestamp_list=[pd.Series(x.index) for x in w],
+            y_timestamp_list=[pd.Series(y) for y in f], pred_len=horizon,
+            T=0.01, top_k=5, top_p=0.9, sample_count=10, verbose=False)
+        out.extend(float(p['close'].iloc[-1]) for p in preds)
+    return out
+
+
+def run_kronos_prediction(df: pd.DataFrame, horizon: int = 5) -> dict:
+    """Kronos (mum çubuğu dili modeli) ile horizon gün sonrası için getiri tahmini.
+
+    Dönüş: {'pct': oransal getiri} ya da {'error': mesaj}. Tahminin bir değeri olup olmadığını
+    run_kronos_backtest ölçer; ikisi birlikte gösterilmelidir.
     """
     try:
-        predictor = _get_kronos_predictor()
-
-        df_k = df.copy()
-        # Kronos kucuk harfli sutun isimlendirmeleri bekliyor
-        rename_map = {'Open': 'open', 'High': 'high', 'Low': 'low', 'Close': 'close', 'Volume': 'volume'}
-        df_k = df_k.rename(columns={k: v for k, v in rename_map.items() if k in df_k.columns})
-        
-        if 'volume' not in df_k.columns:
-            df_k['volume'] = 0
-        
-        # ── Kronos + Sentiment Sinerjisi ──────────────────────────────────────
-        # FinBERT sentiment skoru (-1..+1) Kronos'a ek feature olarak enjekte edilir
-        if sentiment_score is not None:
-            # Sentiment skorunu tüm satırlara sabit olarak ekle
-            # (son günün duygu durumunu yansıtır)
-            df_k['sentiment'] = float(sentiment_score)
-            # Sentiment bazlı ek özellikler
-            df_k['sentiment_momentum'] = df_k['close'].pct_change(5) * float(sentiment_score)
-        
-        # Son 90 gunu al
-        df_k = df_k.tail(90)
-        x_mean_c = float(df_k['close'].mean())
-        x_std_c = float(df_k['close'].std())
-        last_close = float(df['Close'].iloc[-1])
-        x_timestamp = pd.Series(df_k.index)
-        
-        # Tahmin edilecek gelecek tarihler
-        last_date = df_k.index[-1]
-        y_timestamp_idx = pd.date_range(start=last_date, periods=horizon+1, freq='B')[1:]  # Is gunleri
-        y_timestamp = pd.Series(y_timestamp_idx)
-        
-        # Tahmini uret (Kararlı sonuclar icin T dusuruldu, sample_count artirildi)
-        pred_df = predictor.predict(
-            df=df_k, 
-            x_timestamp=x_timestamp, 
-            y_timestamp=y_timestamp, 
-            pred_len=horizon, 
-            T=0.01, top_k=5, top_p=0.9, sample_count=10, verbose=False
-        )
-        
-        raw_future_close = float(pred_df['close'].iloc[-1])
-        
-        # ── Mean-Reversion / Split Artefact Duzeltmesi (Delta-Z Scaling) ──────
-        # Kronos 5-dakikalik verilerde egitildigi icin, gunluk serilerde sert dusus/artis
-        # yasayan hisselerde (orn: BARMA) global z-score ters donusumunde yapay sicramalar
-        # (%100+ artis gibi) olusabilir. Modelin z-uzayindaki goreceli degisimini (delta_z)
-        # hissenin son donemdeki gercek yerel volatilitesi ile olcekliyoruz.
-        z_pred = (raw_future_close - x_mean_c) / (x_std_c + 1e-5)
-        z_last = (last_close - x_mean_c) / (x_std_c + 1e-5)
-        delta_z = z_pred - z_last
-        
-        recent_returns = df['Close'].pct_change().dropna().tail(20)
-        if len(recent_returns) > 3 and recent_returns.std() > 0:
-            recent_vol = float(recent_returns.std() * np.sqrt(horizon))
-        else:
-            recent_vol = 0.02 * np.sqrt(horizon)
-            
-        pct_change = float(delta_z * recent_vol)
-        
-        # Piyasa devre kesici ve gercekcilik limiti (Circuit Breaker Guardrails)
-        # BIST: 5 gunde teorik tavan max ~%61, taban -%41.
-        max_guard = (1.10 ** horizon) - 1.0
-        min_guard = (0.90 ** horizon) - 1.0
-        pct_change = max(min_guard, min(max_guard, pct_change))
-        
-        # Dinamik olasilik hesabi: Getirinin yonu ve buyuklugune orantili
-        # %1 getiri icin ~%58, %3+ getiri icin %70-80 araligi
-        direction_boost = np.clip(pct_change * 400.0, -35.0, 35.0)
-        base_prob = 50.0 + direction_boost
-        
-        # Sentiment ile tahmin guvenini ayarla
-        if sentiment_score is not None:
-            # Sentiment yonu ile fiyat yonu ayniysa guven artar
-            sentiment_alignment = 1.0 if (pct_change > 0 and sentiment_score > 0) or (pct_change < 0 and sentiment_score < 0) else -1.0
-            sentiment_boost = abs(sentiment_score) * 6.0 * sentiment_alignment  # max +-6% guven kaydirma
-            prob = float(min(95.0, max(5.0, base_prob + sentiment_boost)))
-        else:
-            prob = float(min(95.0, max(5.0, base_prob)))
-
-        # Kronos için bu veri üzerinde doğruluk ölçümü (backtest) yapılmıyor;
-        # uydurma bir sayı göstermek yerine None döndürülür.
-        acc = None
-        return prob, acc, pct_change
+        window = _kronos_frame(df).tail(_KRONOS_WINDOW)
+        # Hafta sonu verisi varsa (kripto) takvim günü, yoksa iş günü
+        freq = 'D' if (window.index.dayofweek >= 5).any() else 'B'
+        future = pd.date_range(start=window.index[-1], periods=horizon + 1, freq=freq)[1:]
+        raw = _kronos_raw_closes([window], [future], horizon)[0]
+        return {"pct": _kronos_scale(raw, window, horizon)}
     except Exception as e:
-        return None, None, f"Kronos hatasi: {e}"
+        return {"error": f"Kronos hatası: {e}"}
 
+
+def run_kronos_backtest(df: pd.DataFrame, horizon: int = 5, max_tests: int = 80) -> dict:
+    """Kronos'u bu hissenin geçmişinde, canlı tahminle aynı ayarlarla sınar.
+
+    Geriye doğru çakışmayan horizon günlük dönemler alınır; her birinde model yalnızca o güne
+    kadarki 90 günü görür. Yön isabeti, her seferinde aynı yönü söyleyen naif tahminle; fiyat
+    hatası, "fiyat değişmez" varsayımıyla karşılaştırılır.
+
+    Dönüş: ölçüm sözlüğü, {'no_data': mesaj} (geçmiş kısa) ya da {'error': mesaj}.
+    """
+    try:
+        d = _kronos_frame(df)
+        ends = list(range(len(d) - horizon, _KRONOS_WINDOW - 1, -horizon))[:max_tests]
+        if len(ends) < 30:
+            return {"no_data": f"Sınama için geçmiş çok kısa ({len(ends)} dönem var, en az 30 gerekir)."}
+        windows = [d.iloc[e - _KRONOS_WINDOW:e] for e in ends]
+        futures = [d.index[e:e + horizon] for e in ends]
+        raw = _kronos_raw_closes(windows, futures, horizon)
+
+        last   = np.array([w['close'].iloc[-1] for w in windows])
+        actual = np.array([d['close'].iloc[e + horizon - 1] for e in ends]) / last - 1.0
+        pred   = np.array([_kronos_scale(r, w, horizon) for r, w in zip(raw, windows)])
+        n        = len(ends)
+        hit      = float(((pred > 0) == (actual > 0)).mean())
+        up_rate  = float((actual > 0).mean())
+        baseline = max(up_rate, 1.0 - up_rate)
+        # Fark şansla açıklanabilir mi? (tek yönlü, yaklaşık %95 güven)
+        z = (hit - baseline) / np.sqrt(max(baseline * (1.0 - baseline), 1e-9) / n)
+        mae, naive_mae = float(np.abs(pred - actual).mean()), float(np.abs(actual).mean())
+        return {
+            "n": n, "start": windows[-1].index[-1], "hit_pct": hit * 100, "baseline_pct": baseline * 100,
+            "mae_pct": mae * 100, "naive_mae_pct": naive_mae * 100,
+            "raw_mae_pct": float(np.abs(np.array(raw) / last - 1.0 - actual).mean()) * 100,
+            "reliable": bool(z >= 1.645 and mae < naive_mae),
+        }
+    except Exception as e:
+        return {"error": f"Kronos sınaması yapılamadı: {e}"}
 
 
 def get_sentiment_enhanced_df(df: pd.DataFrame, sentiment_score: float) -> pd.DataFrame:
@@ -388,8 +382,9 @@ def run_financial_mcp_query(tool_name: str, tool_args: dict):
     Financial Datasets MCP sunucusu uzerinden gercek zamanli finansal veri ceker.
     Thread-safe: Streamlit event loop'unu kilitlemez.
     
-    Tools: get_stock_price, get_financial_metrics, get_insider_trades, 
-           get_analyst_estimates, get_earnings, etc.
+    Araçlar: get_stock_prices (dataset='snapshot'), get_metrics
+    (dataset='financial_metrics_snapshot'), get_insider_trades, get_earnings...
+    Hesapta kredi yoksa sunucu hata metni döndürür; o metin {'error'} olarak iletilir.
     """
     try:
         import asyncio
@@ -412,25 +407,6 @@ def run_financial_mcp_query(tool_name: str, tool_args: dict):
         return result
     except Exception as e:
         return {"error": f"MCP hatasi: {e}"}
-
-def get_real_time_summary(ticker: str):
-    """
-    Hisse hakkinda cok boyutlu gercek zamanli ozet raporu uretir.
-    (Price + Metrics + Analyst Estimates)
-    """
-    try:
-        price = run_financial_mcp_query("get_stock_price", {"ticker": ticker})
-        metrics = run_financial_mcp_query("get_financial_metrics_snapshot", {"ticker": ticker})
-        estimates = run_financial_mcp_query("get_analyst_estimates", {"ticker": ticker})
-        
-        return {
-            "price": price.get("result") if "result" in price else "Veri yok",
-            "metrics": metrics.get("result") if "result" in metrics else "Veri yok",
-            "estimates": estimates.get("result") if "result" in estimates else "Veri yok"
-        }
-    except Exception as e:
-        return {"error": str(e)}
-
 
 # ──────────────────────────────────────────────────────────────────────────────
 # 11. YENİ AÇIK KAYNAK FİNAİ ARAÇLARININ ENTEGRASYON FONKSİYONLARI
